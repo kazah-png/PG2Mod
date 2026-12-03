@@ -1,0 +1,236 @@
+// pg2esp_ovl.cpp - ESP overlay for Pixel Gun 2. Injected once; creates its own always-
+// on-top layered GDI window (does NOT touch the game D3D, no render crash). Reads camera
+// view + avatar positions from the Fusion sim (same backbone as pg2esp36), projects them
+// world->screen with calibrated view+FOV, draws boxes + distance. END exits.
+// MSVC: cl /O2 /MT /EHsc /LD pg2esp_ovl.cpp /Fe:pg2esp_ovl.dll /link user32.lib gdi32.lib
+#include <windows.h>
+#include <cstdio>
+#include <cstring>
+#include <cstdint>
+#include <math.h>
+
+static const char* LOG="C:\\pg2\\ovl_log.txt";
+static void stg(const char* s){
+    HANDLE hf=CreateFileA(LOG,GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,0,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
+    if(hf==INVALID_HANDLE_VALUE) return;
+    SetFilePointer(hf,0,0,FILE_END);
+    DWORD w=0; WriteFile(hf,s,(DWORD)strlen(s),&w,0); FlushFileBuffers(hf); CloseHandle(hf);
+}
+static void clr(){ HANDLE hf=CreateFileA(LOG,GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0); if(hf!=INVALID_HANDLE_VALUE) CloseHandle(hf); }
+static bool rd(uintptr_t a, void* out, size_t n){
+    SIZE_T r=0; return ReadProcessMemory(GetCurrentProcess(),(LPCVOID)a,out,n,&r)&&r==n;
+}
+static bool like_list(uintptr_t obj){
+    if(!obj||obj<0x10000) return false;
+    int32_t sz=0; uintptr_t its=0, vt=0;
+    if(!rd(obj,&vt,8)) return false;
+    if(rd(obj+0x18,&sz,4) && rd(obj+0x10,&its,8)) return sz>=0&&sz<65536&&its>0x10000&&!(its&7);
+    return false;
+}
+static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
+
+static float g_view[16]; static bool g_hasview=false; static float g_campos[3];
+static struct E{ int id; float x,y,z,w; } g_ents[256]; static int g_ne=0;
+static int g_sw=1920, g_sh=1080; static float g_fov=66.0f;
+static uintptr_t g_sim=0;
+static volatile LONG g_run=1;
+
+static void mul4(const float a[16],const float b[16],float o[16]){
+    for(int r=0;r<4;r++) for(int c=0;c<4;c++){ float s=0; for(int k=0;k<4;k++) s+=a[r*4+k]*b[k*4+c]; o[r*4+c]=s; }
+}
+
+// camera view: orthonormal pose, m15==1, player camera height
+static void scan_view(){
+    MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0; int found=0;
+    while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
+        uintptr_t ok=(uintptr_t)mbi.BaseAddress;
+        if(mbi.State==MEM_COMMIT && mbi.Protect==PAGE_READWRITE){
+            const unsigned char* pb=(const unsigned char*)ok;
+            size_t sz=mbi.RegionSize; if(sz>16ULL*1024*1024) sz=16ULL*1024*1024;
+            for(size_t i=0;i+64<sz;i+=16){
+                const float* m=(const float*)(pb+i);
+                if(!(m[15]==1.0f && m[13]>0.8f&&m[13]<12.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f)) continue;
+                float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
+                float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
+                float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
+                if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
+                    memcpy(g_view,m,64); g_campos[0]=m[12];g_campos[1]=m[13];g_campos[2]=m[14];
+                    g_hasview=true; found++; if(found>=2) return;
+                }
+            }
+        }
+        if(!mbi.RegionSize) break;
+        base=ok+mbi.RegionSize;
+        if(base>0x7FFFFFFF00000000ULL) break;
+    }
+}
+
+static void refresh_entities(){
+    g_ne=0;
+    uintptr_t ml=0; if(g_sim) rd(g_sim+0x168,&ml,8);
+    uintptr_t mArr=0; int32_t mCount=0;
+    if(ml) rd(ml+0x18,&mArr,8);
+    if(ml) rd(ml+0x20,&mCount,4);
+    if(mCount>32768) mCount=32768;
+    if(!mArr) return;
+    for(int i=0;i<mCount && g_ne<250;i++){
+        int hash=0; intptr_t key=0; uintptr_t meta=0;
+        uintptr_t e=mArr+0x20+(uintptr_t)i*24;
+        rd(e,&hash,4); if(hash<0) continue;
+        intptr_t nxt=0; rd(e+4,&nxt,4); if(nxt==-1) continue;
+        rd(e+8,&key,8); rd(e+16,&meta,8);
+        if(meta<0x10000||(meta&7)) continue;
+        uintptr_t inst=0; rd(meta+0xF0,&inst,8);
+        if(inst<0x10000||(inst&7)) continue;
+        uintptr_t bArr=0; rd(inst+0x70,&bArr,8);
+        int bLen=0; if(bArr>=0x10000) rd(bArr+0x18,&bLen,4); if(bLen<0||bLen>64)bLen=0;
+        float best[3]={0,0,0}; int bestScore=0;
+        for(int bi=0; bi<bLen; bi++){
+            uintptr_t bev=0; rd(bArr+0x20+(uintptr_t)bi*8,&bev,8);
+            if(bev<0x10000||(bev&7)) continue;
+            unsigned char bd[0x300]={0}; rd(bev,bd,0x300);
+            for(int o=0x00;o+12<0x300;o+=4){
+                float f[3]; memcpy(f,bd+o,12);
+                if(live(f[0])&&live(f[1])&&live(f[2])&&f[1]>0.5f&&f[1]<60&&fabsf(f[0])<1e5f&&fabsf(f[2])<1e5f){
+                    float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
+                    if(d2>2&&d2<1e6f){ int sc=0; if(f[1]>2&&f[1]<20)sc+=100; if(fabsf(f[0])>2)sc++; if(fabsf(f[2])>2)sc++;
+                        if(sc>bestScore){ best[0]=f[0];best[1]=f[1];best[2]=f[2];bestScore=sc; } }
+                }
+            }
+        }
+        if(bestScore>=102){
+            if(fabsf(best[1]-5.0f)<0.01f && fabsf(best[0]-best[2])<0.01f) continue;
+            bool dup=false; for(int k=0;k<g_ne;k++){ float dx=g_ents[k].x-best[0],dy=g_ents[k].y-best[1],dz=g_ents[k].z-best[2]; if(dx*dx+dy*dy+dz*dz<0.25f){dup=true;break;} }
+            if(dup) continue;
+            g_ents[g_ne].id=(int)key; g_ents[g_ne].x=best[0]; g_ents[g_ne].y=best[1]; g_ents[g_ne].z=best[2];
+            if(g_hasview){ float dx=best[0]-g_campos[0],dy=best[1]-g_campos[1],dz=best[2]-g_campos[2]; g_ents[g_ne].w=sqrtf(dx*dx+dy*dy+dz*dz); } else g_ents[g_ne].w=-1;
+            g_ne++;
+        }
+    }
+}
+
+static int proj_p(const float vp[16], float x,float y,float z,float&sx,float&sy){
+    float cx=vp[0]*x+vp[4]*y+vp[8]*z+vp[12];
+    float cy=vp[1]*x+vp[5]*y+vp[9]*z+vp[13];
+    float cw=vp[3]*x+vp[7]*y+vp[11]*z+vp[15];
+    if(cw<0.01f||cw!=cw) return 0;
+    sx=(1.0f+cx/cw)*0.5f*(float)g_sw;
+    sy=(1.0f-cy/cw)*0.5f*(float)g_sh;
+    return 1;
+}
+
+static HWND g_ovl=NULL;
+static HDC g_memdc=NULL; static HBITMAP g_membmp=NULL; static void* g_bits=NULL;
+static LRESULT CALLBACK ovl_wnd(HWND h,UINT m,WPARAM w,LPARAM l){
+    if(m==WM_PAINT){ PAINTSTRUCT ps; BeginPaint(h,&ps); EndPaint(h,&ps); return 0; }
+    return DefWindowProcW(h,m,w,l);
+}
+
+static void draw_overlay(){
+    if(!g_ovl) return;
+    RECT rc; GetClientRect(g_ovl,&rc);
+    int w=rc.right,h=rc.bottom;
+    HDC sdc=GetDC(g_ovl);
+    if(!g_memdc) g_memdc=CreateCompatibleDC(sdc);
+    BITMAPINFO bi={0}; bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth=w; bi.bmiHeader.biHeight=-h;
+    bi.bmiHeader.biPlanes=1; bi.bmiHeader.biBitCount=32; bi.bmiHeader.biCompression=BI_RGB;
+    if(g_membmp) DeleteObject(g_membmp);
+    g_membmp=CreateDIBSection(g_memdc,&bi,DIB_RGB_COLORS,&g_bits,NULL,0);
+    HGDIOBJ old=SelectObject(g_memdc,g_membmp);
+    memset(g_bits,0,(size_t)w*h*4);
+    if(g_hasview){
+        float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
+        float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
+        float vp[16]; mul4(p,g_view,vp);
+        int local=-1; float bd=1e18f; for(int i=0;i<g_ne;i++) if(g_ents[i].w>=0&&g_ents[i].w<bd){bd=g_ents[i].w;local=i;}
+        for(int i=0;i<g_ne;i++){
+            if(i==local) continue;
+            float hx,hy,fx,fy;
+            if(!proj_p(vp,g_ents[i].x,g_ents[i].y,g_ents[i].z,hx,hy)) continue;
+            if(!proj_p(vp,g_ents[i].x,g_ents[i].y-1.8f,g_ents[i].z,fx,fy)) continue;
+            float top=hy<fy?hy:fy, bot=hy<fy?fy:hy;
+            float hei=bot-top, wdth=hei*0.5f;
+            float left=hx-wdth*0.5f, right=hx+wdth*0.5f;
+            if(left>(float)g_sw-2||right<2||top>(float)g_sh-2||bot<2) continue;
+            HBRUSH red=CreateSolidBrush(RGB(255,40,40));
+            HBRUSH fill=CreateSolidBrush(RGB(60,160,255));
+            RECT br={(int)left,(int)top,(int)right,(int)bot};
+            FrameRect(g_memdc,&br,red);
+            if(g_ents[i].w>=0){ char t[32]; sprintf(t,"%.0fm",g_ents[i].w); RECT tr={(int)left,(int)bot,(int)right,(int)bot+18}; DrawTextA(g_memdc,t,-1,&tr,DT_CENTER|DT_NOCLIP); }
+            DeleteObject(red); DeleteObject(fill);
+        }
+    }
+    POINT pt={0,0}; SIZE sz={w,h};
+    BLENDFUNCTION bf={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    UpdateLayeredWindow(g_ovl,sdc,NULL,&sz,g_memdc,&pt,0,&bf,ULW_ALPHA);
+    ReleaseDC(g_ovl,sdc);
+    SelectObject(g_memdc,old);
+}
+
+static DWORD WINAPI OvlThread(LPVOID){
+    // window
+    WNDCLASSEXW wc={0}; wc.cbSize=sizeof(WNDCLASSEXW); wc.lpfnWndProc=ovl_wnd;
+    wc.hInstance=GetModuleHandle(NULL); wc.lpszClassName=L"PG2EspOvl";
+    RegisterClassExW(&wc);
+    g_ovl=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,L"PG2EspOvl",L"PG2 ESP",
+        WS_POPUP,0,0,g_sw,g_sh,NULL,NULL,GetModuleHandle(NULL),NULL);
+    if(g_ovl){ SetLayeredWindowAttributes(g_ovl,0,255,LWA_ALPHA); ShowWindow(g_ovl,SW_SHOW); stg("overlay ok\n"); }
+    DWORD lastTick=GetTickCount()<0?0:0;
+    while(g_run){
+        scan_view();
+        refresh_entities();
+        if(g_hasview && g_ne>0 && g_ovl) draw_overlay();
+        if(GetAsyncKeyState(VK_END)&0x8000) break;
+        Sleep(16);
+    }
+    if(g_ovl) DestroyWindow(g_ovl);
+    stg("overlay stopped\n");
+    return 0;
+}
+
+static uintptr_t find_runner_sim(void){
+    HMODULE ga=nullptr;
+    for(int i=0;i<600 && !ga;i++){ Sleep(50); ga=GetModuleHandleA("GameAssembly.dll"); }
+    if(!ga) return 0;
+    typedef void* const* (*fn_dom_asm)(void*, size_t*);
+    typedef void*  (*fn_asm_img)(void*);
+    typedef size_t (*fn_img_cnt)(void*);
+    typedef void*  (*fn_img_cls)(void*, size_t);
+    typedef const char* (*fn_cls_name)(void*);
+    typedef const char* (*fn_img_name)(void*);
+    auto dasms=(fn_dom_asm)GetProcAddress(ga,"il2cpp_domain_get_assemblies");
+    auto aimg =(fn_asm_img)GetProcAddress(ga,"il2cpp_assembly_get_image");
+    auto icnt =(fn_img_cnt)GetProcAddress(ga,"il2cpp_image_get_class_count");
+    auto icls =(fn_img_cls)GetProcAddress(ga,"il2cpp_image_get_class");
+    auto clsn =(fn_cls_name)GetProcAddress(ga,"il2cpp_class_get_name");
+    auto iname=(fn_img_name)GetProcAddress(ga,"il2cpp_image_get_name");
+    if(!dasms||!aimg||!icnt||!icls||!clsn||!iname) return 0;
+    void* nr=nullptr; uintptr_t sim=0;
+    for(int attempt=0; attempt<360 && !sim; attempt++){
+        size_t n=0; void* const* asms=(void* const*)dasms(nullptr,&n);
+        void* fusion=nullptr;
+        for(size_t a=0;a<n;a++){ void* img=aimg(asms[a]); const char* in=img?iname(img):""; if(in&&strstr(in,"Fusion.Runtime")){fusion=img;break;} }
+        if(fusion && !nr){ size_t cn=icnt(fusion); if(cn>600000)cn=600000; for(size_t i=0;i<cn;i++){ void* c=icls(fusion,i); if(!c)continue; const char* nm=clsn(c); if(nm&&strcmp(nm,"NetworkRunner")==0){nr=c;break;} } }
+        if(nr){
+            uintptr_t instVal=0;
+            for(int ofs=0; ofs<0x300; ofs+=8){ uintptr_t Q=0; if(!rd((uintptr_t)nr+ofs,&Q,8))continue; if(Q<0x10000||(Q&7))continue; uintptr_t v=0; if(rd(Q+0x20,&v,8)){ if(like_list(v)){ instVal=v; break; } } }
+            if(instVal){ int32_t sz=0; uintptr_t items=0; rd(instVal+0x18,&sz,4); rd(instVal+0x10,&items,8); uintptr_t r=0; if(sz>0)rd(items+0x20,&r,8); uintptr_t sm=0; if(r)rd(r+0x58,&sm,8); if(sm>=0x10000){ sim=sm; } }
+        }
+        if(!sim) Sleep(250);
+    }
+    return sim;
+}
+
+static DWORD WINAPI SetupThread(LPVOID){
+    g_sw=GetSystemMetrics(SM_CXSCREEN); g_sh=GetSystemMetrics(SM_CYSCREEN);
+    g_sim=find_runner_sim();
+    if(!g_sim){ stg("no runner/sim; overlay keeps trying in place\n"); }
+    else { char b[80]; sprintf(b,"sim=0x%llX screen=%d x %d\n",(unsigned long long)g_sim,g_sw,g_sh); stg(b); }
+    CreateThread(nullptr,0,OvlThread,nullptr,0,nullptr);
+    return 0;
+}
+
+BOOL APIENTRY DllMain(HMODULE h, DWORD rc, LPVOID){
+    if(rc==DLL_PROCESS_ATTACH){ DisableThreadLibraryCalls(h); clr(); CreateThread(nullptr,0,SetupThread,nullptr,0,nullptr); }
+    return TRUE;
+}
