@@ -67,17 +67,32 @@ static void run_once(void){
     for(size_t i=0;i<cn;i++){ void* c=icls(fusion,i); if(!c) continue; const char* nm=clsn(c); if(nm&&strcmp(nm,"NetworkRunner")==0){nr=c;break;} }
     if(!nr){ stg("HOOK: no NetworkRunner class\n"); return; }
 
-    // buffered: dump NetworkRunner field names+offsets once (find object/player fields)
+    // buffered: get runner from _instances, read its _simulation (+0x58) and dump bytes
     static char out[8192]; int oat=0;
     auto emit=[&](const char* s){ size_t l=strlen(s); if(oat+(int)l<(int)sizeof(out)){ memcpy(out+oat,s,l); oat+=(int)l; } };
     char b[220];
-    void* it=nullptr; void* fld=nullptr;
-    while((fld=cfl(nr,&it))){
-        const char* nm=fnm(fld);
-        size_t off=foff?foff(fld):0;
-        sprintf_s(b,sizeof(b),"  +0x%zX : %s\n",off,nm?nm:"?"); emit(b);
+    // find _instances static
+    void* instF=nullptr; { void* it=nullptr; void* fld=nullptr; while((fld=cfl(nr,&it))){ const char*nm=fnm(fld); if(nm&&strcmp(nm,"_instances")==0){instF=fld;break;} } }
+    if(!instF){ emit("no _instances\n"); goto flush_out; }
+    uintptr_t value=0; fsg(instF,&value);
+    emit("list\n");
+    uintptr_t items=0; SIZE_T rd=0;
+    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(value+0x10),&items,sizeof(items),&rd);
+    uintptr_t runner=0;
+    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(items+0x20),&runner,sizeof(runner),&rd);
+    sprintf_s(b,sizeof(b),"runner=0x%llX\n",(unsigned long long)runner); emit(b);
+    // read runner _simulation at +0x58 (and a few object pointers around it)
+    uintptr_t sim=0; ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(runner+0x58),&sim,sizeof(sim),&rd);
+    sprintf_s(b,sizeof(b),"runner._simulation(+0x58)=0x%llX\n",(unsigned long long)sim); emit(b);
+    // dump runner first 0x70 bytes as qwords
+    uintptr_t rq[14]; ReadProcessMemory(GetCurrentProcess(),(LPCVOID)runner,rq,sizeof(rq),&rd);
+    emit("runner qwords: "); for(int i=0;i<14;i++){ sprintf_s(b,sizeof(b),"[%02d]=0x%llX  ",i*8,(unsigned long long)rq[i]); emit(b); if((i&3)==3)emit("\n"); }
+    emit("\n");
+    if(sim){
+        uintptr_t sq[12]; ReadProcessMemory(GetCurrentProcess(),(LPCVOID)sim,sq,sizeof(sq),&rd);
+        sprintf_s(b,sizeof(b),"sim[0x10]=0x%llX sim[0x18]=0x%llX sim[0x20]=0x%llX sim[0x28]=0x%llX\n",
+            (unsigned long long)sq[2],(unsigned long long)sq[3],(unsigned long long)sq[4],(unsigned long long)sq[5]); emit(b);
     }
-    emit("--end fields--\n");
 flush_out:
     out[oat]=0;
     HANDLE hf=CreateFileA("C:\\pg2\\.hook",GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
