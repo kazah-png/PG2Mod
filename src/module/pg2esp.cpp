@@ -31,6 +31,7 @@ static bool finitea(float f){ return f==f && f>-1e9f&&f<1e9f; }
 // find the camera VIEW matrix (pose 3x3 + translation, m15==1) and the PROJECTION
 // (perspective, m11==-1, m15==0). Compose clip = proj*view*world. Row-major m[i*4+j].
 static bool find_vp(float out[3], float vp[16]){
+    float view[16]={0}, proj[16]={0};
     MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0;
     while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
         uintptr_t ok=(uintptr_t)mbi.BaseAddress;
@@ -44,15 +45,18 @@ static bool find_vp(float out[3], float vp[16]){
                 if(sz>64ULL*1024*1024) sz=64ULL*1024*1024;
                 for(size_t i=0;i+64<sz;i+=16){
                     const float* m=(const float*)(pb+i);
-                    if(!finitea(m[12])||!finitea(m[13])||!finitea(m[14])) continue;
                     float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
                     float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
                     float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
-                    // complete view-projection: has translation AND perspective clip-w
-                    if(m[11] < -0.1f && m[15]==0.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f
-                       && (c0>0.3f&&c0<4.0f) && (c1>0.3f&&c1<4.0f)){
-                        memcpy(vp,m,64); out[0]=m[12];out[1]=m[13];out[2]=m[14];
-                        return true;
+                    // PURE projection: perspective, no translation
+                    if(m[11] < -0.99f && m[15]==0.0f && m[12]==0.0f && m[13]==0.0f && m[14]==0.0f
+                       && m[3]==0.0f && m[7]==0.0f && (m[5]>0.1f&&m[5]<10.0f) && (m[0]>0.1f&&m[0]<10.0f)){
+                        memcpy(proj,m,64);
+                    }
+                    // VIEW: orthonormal pose, m15==1
+                    if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)
+                       && m[15]==1.0f && m[13]>0&&m[13]<25 && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f){
+                        memcpy(view,m,64); out[0]=m[12];out[1]=m[13];out[2]=m[14];
                     }
                 }
             }
@@ -61,7 +65,9 @@ static bool find_vp(float out[3], float vp[16]){
         base=ok+mbi.RegionSize;
         if(base>0x7FFFFFFF00000000ULL) break;
     }
-    return false;
+    if(proj[11]>=-0.5f || view[15]!=1.0f) return false;
+    for(int r=0;r<4;r++) for(int c=0;c<4;c++){ float s=0; for(int k=0;k<4;k++) s+=proj[r*4+k]*view[k*4+c]; vp[r*4+c]=s; }
+    return true;
 }
 
 static void project(const float vp[16], float x,float y,float z, int sw,int sh, float&sx,float&sy,int&onscreen){
