@@ -1,7 +1,7 @@
-// pg2esp.cpp - deep-dump candidate pointers inside the player's NetworkObjectMeta,
-// find which is a NetworkObject (has a list-like NetworkedBehaviours at +0x70) so we
-// can read NetworkTransform._renderPosition. Read-only, no runtime calls.
-// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll /link user32.lib
+// pg2esp.cpp - scan ALL metas for raw state blocks containing world-position floats.
+// No player filtering: iterate _metaLookup, dump each meta's raw block floats, flag any
+// that look like positions (y 0..400, |x|,|z|<20000). This finds avatars/bodies/enemies.
+// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +26,7 @@ static bool like_list(uintptr_t obj){
     if(read8(obj+0x18,&sz,4) && read8(obj+0x10,&its,8)) return sz>=0&&sz<65536&&its>0x10000&&!(its&7);
     return false;
 }
+static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 
 static DWORD WINAPI EspThread(LPVOID){
     clr();
@@ -71,6 +72,7 @@ static DWORD WINAPI EspThread(LPVOID){
     if(!sim){ stg("no simulation\n"); return 1; }
     char b[320];
 
+    // player ids (to tag)
     uintptr_t pld=0; read8(sim+0x170,&pld,8);
     uintptr_t pArr=0; int32_t pCount=0;
     read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
@@ -82,7 +84,7 @@ static DWORD WINAPI EspThread(LPVOID){
         if(hash<0) continue;
         if(val!=0){ playerIds[np++]=val; sprintf_s(b,sizeof(b),"player[%d] ref=%d id=%d\n",np-1,key,val); stg(b); }
     }
-    sprintf_s(b,sizeof(b),"players live=%d count=%d\n",np,pCount); stg(b);
+    sprintf_s(b,sizeof(b),"players=%d\n",np); stg(b);
 
     uintptr_t ml=0; read8(sim+0x168,&ml,8);
     uintptr_t mArr=0; int32_t mCount=0;
@@ -90,8 +92,8 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"metaLookup count=%d\n",mCount); stg(b);
     if(mCount>32768) mCount=32768;
 
-    int reported=0;
-    for(int i=0;i<mCount && reported<8;i++){
+    int hits=0;
+    for(int i=0;i<mCount;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
         uintptr_t e=mArr+0x20+(uintptr_t)i*24;
         read8(e,&hash,4);
@@ -100,37 +102,35 @@ static DWORD WINAPI EspThread(LPVOID){
         if(nxt==-1) continue;
         read8(e+8,&key,8); read8(e+16,&meta,8);
         if(meta<0x10000||(meta&7)) continue;
-        bool isP=false;
-        for(int pi=0;pi<np;pi++){ if(playerIds[pi]==(int)key){ isP=true; break; } }
-        if(!isP) continue;
-
-        sprintf_s(b,sizeof(b),"== id=%lld meta=0x%llX ==\n",(long long)key,(unsigned long long)meta); stg(b);
-        // for every qword slot in the meta that's a plausible heap pointer, classify:
-        // - NetworkObject-like: has a list-like ptr at +0x70 (NetworkedBehaviours) and +0x38 ~ meta
-        // - snapshot-like: its +0x28 reads a raw header with +0==key
-        // - Unity object-like: has list-like at +0x10 or +0x18
-        for(int off=0; off<0x180; off+=8){
-            uintptr_t v=0; read8(meta+off,&v,8);
-            if(v<0x10000||(v&7)) continue;
-            // NetworkObject test: read +0x70 as array-like, +0x38 as ptr, +0x20 has nonzero Ptr
-            uintptr_t nb=0, m38=0, p20=0;
-            read8(v+0x70,&nb,8); read8(v+0x38,&m38,8); read8(v+0x20,&p20,8);
-            bool netObj = (nb>0x10000 || m38>0x10000) && p20>0 && p20<0x100000000ULL;
-            // snapshot test
-            uintptr_t rp=0; read8(v+0x28,&rp,8);
-            int hid=0; if(rp>=0x10000) read8(rp,&hid,4);
-            bool snapKey = (hid==(int)key);
-            // behaviour test: has _renderPosition-ish floats somewhere early + a Unity transform ptr
-            unsigned char vd[0x40]={0}; read8(v,vd,0x40);
-            uintptr_t vt=0; memcpy(&vt,vd,8);
-            sprintf_s(b,sizeof(b),"  @%03X 0x%llX  netObj=%d  snap@+28(key=%d)=%d  vt=0x%llX nb=0x%llX m38=0x%llX p20=0x%llX\n",
-                off,(unsigned long long)v,(int)netObj,hid,(int)snapKey,(unsigned long long)vt,
-                (unsigned long long)nb,(unsigned long long)m38,(unsigned long long)p20); stg(b);
+        uintptr_t snap=0; read8(meta+0x20,&snap,8);
+        uintptr_t rawp=0; if(snap>=0x10000) read8(snap+0x28,&rawp,8);
+        if(rawp<0x10000) continue;
+        int wc=0; read8(rawp+4,&wc,2);
+        if(wc<8||wc>256) wc=96;
+        unsigned char sb[0x200]={0}; size_t nbytes=(size_t)wc*4; if(nbytes>0x200)nbytes=0x200;
+        read8(rawp,sb,nbytes);
+        // find position-looking triples
+        int bestOff=-1; float bestY=999;
+        for(int o=0x00; o+12<=(int)nbytes; o+=4){
+            float f[3]; memcpy(f,sb+o,12);
+            if(live(f[0])&&live(f[1])&&live(f[2])){
+                if(f[1]>0&&f[1]<400&&fabsf(f[0])<20000&&fabsf(f[2])<20000){
+                    float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
+                    if(d2>1.0f&&d2<1e8f){
+                        // prefer plausible player height
+                        if(fabsf(f[1]-8)<fabsf(bestY-8)){ bestY=f[1]; bestOff=o; }
+                    }
+                }
+            }
         }
-        stg("\n");
-        reported++;
+        if(bestOff<0) continue;
+        float f[3]; memcpy(f,sb+bestOff,12);
+        bool isP=false; for(int pi=0;pi<np;pi++) if(playerIds[pi]==(int)key) isP=true;
+        sprintf_s(b,sizeof(b),"POS id=%d %s off=%04X (%.2f, %.2f, %.2f)\n",
+            (int)key,(isP?"<PLAYER>":""),bestOff,f[0],f[1],f[2]); stg(b);
+        if(++hits>200) break;
     }
-    stg("done\n");
+    sprintf_s(b,sizeof(b),"done hits=%d\n",hits); stg(b);
     return 0;
 }
 
