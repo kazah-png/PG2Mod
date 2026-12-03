@@ -169,3 +169,17 @@ Compiled the il2cpp v39 core header with MSVC (`__attribute__` shim) and ran an
 Note: the metadata-visible `Il2CppDomain` stops at ~0x30; the **runtime** domain is
 larger and holds the app `assemblies`/`assembly_count`, which the external walk still
 needs to resolve. That is the current open sub-task.
+
+## 11. External object walk starts to work (function-body recovery)
+
+Because the IL2CPP API is **exported**, its function bodies can be read from the on-disk
+`GameAssembly.dll` and decoded to recover runtime globals/offsets (no injection):
+
+- `il2cpp_domain_get` real body (`0xCAD7F0`): `mov rax,[rip+0x0BF8070D]` →
+  current-domain pointer lives at **GameAssembly.base + 0xC86DF04**.
+- `il2cpp_domain_get_assemblies`: `assemblies` at **domain+0x0**, end-pointer at
+  **domain+0x8** → `count = (end - ptr) / 8`.
+- `Il2CppAssembly.image @0x0`; `Il2CppImage.name @0x0`, `typeCount @0x18`.
+
+New tool `pg2walk.exe` walks **domain → assemblies → images** fully externally and
+prints each image's name + type count. `pebytes.c` reads raw PE bytes at an RVA.
