@@ -3,6 +3,27 @@
 All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- **Working ESP overlay** (`pg2esp_ovl.cpp`) injected via `LoadLibrary`:
+  - Reads enemy positions from the Fusion simulation (`Simulation._metaLookup(+0x168)`
+    → `NetworkObjectMeta.Instance(+0xF0)` → `NetworkedBehaviours(+0x70)`).
+  - Captures the game's **real world→clip view-projection matrices** and uses them
+    directly, scoring by onscreen projection → picks the actual render camera.
+  - Per-pixel-alpha layered window (`UpdateLayeredWindow`) over a windowed game.
+  - Overlay pinned to the game's client origin (`clientAt` = title-bar offset) so
+    drawn boxes map 1:1 to the game surface.
+  - SEH-guarded tick loop: page faults log `FAULT` instead of crashing the game.
+
+## [0.0.1] — 2026-12-03
+
+First fully working ESP release (ovl16): enemy boxes render live for the first time.
+
+### Added
+- `pg2esp_ovl16.dll` release asset — working ESP overlay (enemy boxes).
+- Projection pipeline: real camera view-proj selection with onscreen+spread scoring.
+
 ## [0.1.0] — 2026-12-03
 
 ### Added

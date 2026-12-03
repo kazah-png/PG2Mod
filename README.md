@@ -25,12 +25,13 @@ bridge into the game from the **inside** (in-process injection) and the **outsid
   `NetworkObject.NetworkedBehaviours(+0x70)` → scan behaviour bytes for a
   plausible world position (y 0.5–60, |x|,|z|<1e5). Filters placeholder `(N,5,N)`
   records and de-duplicates within 0.25 m.
-- **Camera view matrix** — pose-scan for an orthonormal 3×3 + translation
-  (`m[15]==1`, camera y in body range). Multiple candidate views exist; the overlay
-  **auto-calibrates** by scanning up to 8 candidate views × FOV 50–90° and keeps the
-  (view, FOV) pair that projects the most enemies in front of the camera.
-- **World→screen projection** — perspective projection composed as `proj*view`;
-  FOV-autoselect removes the "enemies behind camera / negative clip-w" failure.
+- **Camera / projection** — captures the game's **real world→clip view-projection
+  matrices** directly (perspective `m[15]≈0`, translation populated) and scores each
+  by how many enemies project onscreen, picking the actual render camera instead of a
+  stray player/prop transform. No guessed FOV needed.
+- **Windowed alignment** — the game client offset (`clientAt=(1,31)`, the title bar)
+  is read live and the overlay window is pinned to it, so drawn boxes map 1:1 to the
+  game surface (the last misalignment bug).
 - **Stable in-process injection** — the launcher LoadLibrary-injects the overlay
   module.
 - **External read-only backbone** — all runtime reads are plain in-process
@@ -40,9 +41,9 @@ bridge into the game from the **inside** (in-process injection) and the **outsid
 ### Current status (frontier)
 
 The render pipeline is complete and stable: detection, camera, projection and the
-overlay window all work. The remaining iteration is *calibration* — making the
-auto-picker converge on the correct (view, FOV) reliably across maps so boxes track
-cleanly — tracked in [`docs/reverse-engineering-log.md`](docs/reverse-engineering-log.md).
+overlay all work, and the overlay is SEH-guarded (page faults are logged instead of
+crashing the game). Tracked in
+[`docs/reverse-engineering-log.md`](docs/reverse-engineering-log.md).
 
 ---
 

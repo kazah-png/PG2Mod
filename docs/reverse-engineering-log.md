@@ -267,3 +267,33 @@ Key exact offsets captured:
 - `PlayerMob` (Psa ECS): DronePoint `+0x90`, ShieldPoint `+0x98`, `_presentDroneAnchor` `+0xA0`.
 - `PlayerNetworkObject` (Fusion NetworkBehaviour): `_PlayerAvatar`(PlayerMob) `+0x68`, `_UserId` `+0x70`, `_Nickname` `+0x78`.
 - `PlayerMobBeh`: `_playerMob` `+0x50`.
+
+## 16. Working ESP overlay — `pg2esp_ovl*.dll`
+
+After the domain-resolution wall (12) and the kernel-manual-map gate (13/14/15), the
+project pivoted to a **fully external read-only overlay** injected by `LoadLibrary`:
+`pg2esp_ovl.cpp`. It builds an ESP that projects enemy boxes over a **windowed** game.
+
+**Enemy positions (confirmed on this build):**
+`NetworkRunner → Simulation._metaLookup(+0x168)` → `NetworkObjectMeta.Instance(+0xF0)`
+→ `NetworkObject.NetworkedBehaviours(+0x70)` → scan each behaviour bytes for a
+plausible world triple (y 0.5–60, |x|,|z|<1e5), filter placeholder `(N,5,N)`, dedupe
+within 0.25 m.
+
+**Camera / projection:** a pose-scan finds orthonormal `m[15]==1` matrices, but several
+exist (player/prop transforms). The winning fix was to capture the game's **real
+world→clip view-projection matrices** (`m[15]≈0`, `|m[11]|>0.1`, translation populated)
+and use them directly, scoring each by how many enemies project onscreen. This picks the
+actual render camera instead of a stray transform.
+
+**Render:** separate `WS_EX_LAYERED` per-pixel-alpha window (`UpdateLayeredWindow` +
+32-bit DIB), full-res. Hard-clamped box loops. Never touches the game's D3D.
+
+**Windowed alignment (the last misalign bug):** the game runs windowed with its client at
+`clientAt=(1,31)` (title bar). Projected coords are in game-client space, so the overlay
+window is pinned exactly over the game client each frame (`SetWindowPos` to the
+`ClientToScreen` origin). Drawn boxes then map 1:1 to where the game paints.
+
+**Stability:** the tick loop is wrapped in SEH (`__try/__except`); a page fault logs
+`FAULT code=...` instead of crashing the game. Degenerate view-proj matrices (projecting
+<2 enemies) are rejected.
