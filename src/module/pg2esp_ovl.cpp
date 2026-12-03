@@ -121,7 +121,40 @@ static int proj_p(const float vp[16], float x,float y,float z,float&sx,float&sy)
     if(cw<0.01f||cw!=cw) return 0;
     sx=(1.0f+cx/cw)*0.5f*(float)g_sw;
     sy=(1.0f-cy/cw)*0.5f*(float)g_sh;
+    if(sx<-5.0f||sx>(float)g_sw+5.0f||sy<-5.0f||sy>(float)g_sh+5.0f) return 0; // must be onscreen
     return 1;
+}
+// count onscreen entities + spread (stddev of dist-to-center). Copy of pg2esp's score.
+static int score_proj(const float vp[16], const E*ents,int ne,float*cent){
+    int on=0; double dsum=0,dsum2=0;
+    for(int i=0;i<ne;i++){
+        float sx,sy; int r=proj_p(vp,ents[i].x,ents[i].y,ents[i].z,sx,sy);
+        if(r){ on++; double dd=sqrt((sx-g_sw*0.5)*(sx-g_sw*0.5)+(sy-g_sh*0.5)*(sy-g_sh*0.5)); dsum+=dd; dsum2+=dd*dd; }
+    }
+    if(cent){ if(on>1){ double mean=dsum/on; *cent=(float)sqrt(dsum2/on-mean*mean); } else *cent=0; }
+    return on;
+}
+// picks the best (view, composition, FOV) that puts the most enemies ONSCREEN with good spread.
+// This mirrors pg2esp exactly: try proj*view AND view*proj, FOV 60..100, score=on*100+spread.
+static void calibrate_vp(float* out_vp){
+    float aspect=(float)g_sw/(float)g_sh;
+    int bestOn=0; float bestScore=0; int did=false; memcpy(out_vp,g_view,64);
+    int nviews = g_nviewc>0?g_nviewc:1;
+    for(int vi=0; vi<nviews; vi++){
+        const float* V = vi<g_nviewc? g_viewc[vi] : g_view;
+        for(int fi=0; fi<9; fi++){ // 60..100, matching pg2esp
+            float fov=60.0f+fi*5.0f; float frad=fov*3.14159265f/180.0f; float f=1.0f/tanf(frad*0.5f);
+            float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0.0f;
+            float a[16],b[16]; mul4(p,V,a); mul4(V,p,b);
+            float* cs[2]={a,b};
+            for(int cc=0; cc<2; cc++){
+                float cent=0; int on=score_proj(cs[cc],g_ents,g_ne,&cent);
+                float comp=(float)on*100.0f + (cent>0?cent:0.0f);
+                if(comp>bestScore || (bestOn==0 && comp>0)){ bestOn=on; bestScore=comp; did=true; memcpy(out_vp,cs[cc],64); g_bestfov=fov; }
+            }
+        }
+    }
+    (void)did;
 }
 
 static HWND g_ovl=NULL;
@@ -151,28 +184,11 @@ static void draw_overlay(){
 
 
     int drawn=0;
-    // pick the best (view,fov): highest count of enemies in front of camera
-    if(g_hasview && g_ne>0){
-        float aspect=(float)g_sw/(float)g_sh;
-        int best=-1, bestN=-1;
-        for(int vi=0; vi<g_nviewc; vi++){
-            for(int fi=0; fi<9; fi++){
-                float fov=50.0f+fi*5.0f; // 50..90
-                float fr=fov*3.14159265f/180.0f, f=1.0f/tanf(fr*0.5f);
-                float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
-                float vp[16]; mul4(p,g_viewc[vi],vp);
-                int nfront=0;
-                for(int k=0;k<g_ne;k++){ float sx,sy; if(proj_p(vp,g_ents[k].x,g_ents[k].y,g_ents[k].z,sx,sy)) nfront++; }
-                if(nfront>bestN){ bestN=nfront; best=vi; g_bestfov=fov; memcpy(g_view,g_viewc[vi],64); g_campos[0]=g_camc[vi][0];g_campos[1]=g_camc[vi][1];g_campos[2]=g_camc[vi][2]; }
-            }
-        }
-        if(best>=0) g_fov=g_bestfov;
-    }
+    float vp[16]; memcpy(vp,g_view,64);
+    if(g_hasview && g_ne>0){ calibrate_vp(vp); }
+    int local=-1; float bd=1e18f; for(int i=0;i<g_ne;i++) if(g_ents[i].w>=0&&g_ents[i].w<bd){bd=g_ents[i].w;local=i;}
     if(g_hasview){
-        float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
-        float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
-        float vp[16]; mul4(p,g_view,vp);
-        int local=-1; float bd=1e18f; for(int i=0;i<g_ne;i++) if(g_ents[i].w>=0&&g_ents[i].w<bd){bd=g_ents[i].w;local=i;}
+
         // one-shot projection debug
         if(!debugged && g_ne>0 && g_hasview){
             debugged=true; int di=(local==0)?1:0; if(di>=g_ne)di=0;
