@@ -145,6 +145,7 @@ static void draw_overlay(){
 
 
 
+    int drawn=0;
     if(g_hasview){
         float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
         float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
@@ -157,17 +158,21 @@ static void draw_overlay(){
             if(!proj_p(vp,g_ents[i].x,g_ents[i].y-1.8f,g_ents[i].z,fx,fy)) continue;
             float top=hy<fy?hy:fy, bot=hy<fy?fy:hy;
             float hei=bot-top, wdth=hei*0.5f;
+            if(hei<2.0f) hei=20.0f;
             int left=(int)(hx-wdth*0.5f), right=(int)(hx+wdth*0.5f);
             int t=(int)top, b=(int)bot;
-            // draw filled translucent box via direct pixel writes (red outline)
-            for(int yy=t;yy<=b;yy++){ for(int xx=left;xx<=right;xx++){
-                if(xx<0||xx>=w||yy<0||yy>=h) continue;
-                BYTE* px=(BYTE*)g_bits+((size_t)yy*w+xx)*4;
-                // outline pixels
+            drawn++;
+            for(int yy=t;yy<=b && yy<g_sh;yy++){ if(yy<0)continue; for(int xx=left;xx<=right && xx<g_sw;xx++){ if(xx<0)continue;
+                BYTE* px=(BYTE*)g_bits+((size_t)yy*g_sw+xx)*4;
                 if(yy==t||yy==b||xx==left||xx==right){ px[0]=0;px[1]=0;px[2]=255;px[3]=255; }
+                else { px[2]=255; px[3]=60; }  // faint fill
             }}
         }
     }
+    // status HUD (always, proves render + live state)
+    { char hud[128]; sprintf(hud,"PG2 ESP view=%d ents=%d drawn=%d fov=%.0f",(int)g_hasview,(int)g_ne,drawn,g_fov);
+      for(int yy=0; yy<20 && yy<g_sh; yy++){ for(int xx=0; xx<300 && xx<g_sw; xx++){
+          BYTE* px=(BYTE*)g_bits+((size_t)yy*g_sw+xx)*4; px[0]=0;px[1]=255;px[2]=0;px[3]=200; } } }
     POINT pt={0,0}; SIZE sz={w,h}; POINT src={0,0};
     BLENDFUNCTION bf={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
     HDC wdc=GetDC(g_ovl);
