@@ -108,6 +108,24 @@ metadata-derived static offsets, which is the remaining heavy path.
 The camera view matrix (§8b) and projection remain the solid, anchored foundation
 for the world→screen transform.
 
+## 8d. Camino 1 foundation: v39 SDK generated
+
+The modern IL2CPP layout (metadata v39 / Unity 6000) was recovered with
+Il2CppInspectorRedux against the current binaries. C++ scaffolding was generated
+(the game's full struct/field layout + the base `Il2CppClass`/`Il2CppImage`/
+`Il2CppDomain` offsets + metadata/CodeReg addresses). It corroborates the live probes:
+
+```
+CodeRegistration     = 0x189A70C70   (matches earlier live read)
+MetadataRegistration = 0x18B859880   (matches earlier live read)
+```
+
+**Note on Unity 6000 layouts:** the modern `Il2CppImage` carries `typeCount` and a
+`nameToClassHashTable` instead of a plain `classes` array, so external class
+enumeration has to go through the type hash table rather than a direct array.
+Finding a named class + its static singleton remains the heavy step, but the exact
+struct offsets are now pinned (deterministic) instead of guessed.
+
 ## 9. On-process DLL loading is blocked
 
 A series of controlled injections (via `LoadLibraryA` from the launcher) were tried
