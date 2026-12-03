@@ -1,5 +1,5 @@
-// pg2esp.cpp - for each PLAYER's Instance, dump its NetworkedBehaviours: vt,
-// the triple at +0xB4 (NetworkTransform._renderPosition) and any pos-like floats.
+// pg2esp.cpp - poll until NetworkRunner + players exist (up to 90s), then dump each
+// player Instance's NetworkedBehaviours: vt, +0xB4/_renderPosition, and pos-like floats.
 // Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
 #include <windows.h>
 #include <cstdio>
@@ -30,7 +30,7 @@ static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 static DWORD WINAPI EspThread(LPVOID){
     clr();
     HMODULE ga=nullptr;
-    for(int i=0;i<300 && !ga;i++){ Sleep(50); ga=GetModuleHandleA("GameAssembly.dll"); }
+    for(int i=0;i<600 && !ga;i++){ Sleep(50); ga=GetModuleHandleA("GameAssembly.dll"); }
     if(!ga){ stg("no gameassembly\n"); return 1; }
     typedef void* const* (*fn_dom_asm)(void*, size_t*);
     typedef void*  (*fn_asm_img)(void*);
@@ -44,34 +44,45 @@ static DWORD WINAPI EspThread(LPVOID){
     auto icls =(fn_img_cls)GetProcAddress(ga,"il2cpp_image_get_class");
     auto clsn =(fn_cls_name)GetProcAddress(ga,"il2cpp_class_get_name");
     auto iname=(fn_img_name)GetProcAddress(ga,"il2cpp_image_get_name");
-    if(!dasms||!aimg||!icnt||!icls||!clsn||!iname){ stg("api missing\n"); return 1; }
-    size_t n=0; void* const* asms=(void* const*)dasms(nullptr,&n);
-    void* fusion=nullptr;
-    for(size_t a=0;a<n;a++){ void* img=aimg(asms[a]); const char* in=img?iname(img):""; if(in&&strstr(in,"Fusion.Runtime")){fusion=img;break;} }
-    if(!fusion){ stg("no fusion image\n"); return 1; }
-    void* nr=nullptr;
-    size_t cn=icnt(fusion); if(cn>600000) cn=600000;
-    for(size_t i=0;i<cn;i++){ void* c=icls(fusion,i); if(!c)continue; const char* nm=clsn(c); if(nm&&strcmp(nm,"NetworkRunner")==0){nr=c;break;} }
-    if(!nr){ stg("no NetworkRunner class\n"); return 1; }
-
-    uintptr_t sf=0, instVal=0;
-    for(int ofs=0; ofs<0x300; ofs+=8){
-        uintptr_t Q=0;
-        if(!read8((uintptr_t)nr+ofs,&Q,8)) continue;
-        if(Q<0x10000||(Q&7)) continue;
-        uintptr_t v=0;
-        if(read8(Q+0x20,&v,8)){ if(like_list(v)){ sf=Q; instVal=v; break; } }
-    }
-    if(!sf){ stg("static_fields not located\n"); return 1; }
-    int32_t sz=0; uintptr_t items=0;
-    read8(instVal+0x18,&sz,4); read8(instVal+0x10,&items,8);
-    uintptr_t runner=0; if(sz>0) read8(items+0x20,&runner,8);
-    if(!runner){ stg("no runner\n"); return 1; }
-    uintptr_t sim=0; read8(runner+0x58,&sim,8);
-    if(!sim){ stg("no simulation\n"); return 1; }
     char b[320];
+    if(!dasms||!aimg||!icnt||!icls||!clsn||!iname){ stg("api missing\n"); return 1; }
 
-    // player ids + their metadata
+    void* nr=nullptr;
+    uintptr_t runner=0, sim=0;
+    // poll for runner up to 90s
+    for(int attempt=0; attempt<360 && !sim; attempt++){
+        size_t n=0; void* const* asms=(void* const*)dasms(nullptr,&n);
+        void* fusion=nullptr;
+        for(size_t a=0;a<n;a++){ void* img=aimg(asms[a]); const char* in=img?iname(img):""; if(in&&strstr(in,"Fusion.Runtime")){fusion=img;break;} }
+        if(fusion && !nr){
+            size_t cn=icnt(fusion); if(cn>600000) cn=600000;
+            for(size_t i=0;i<cn;i++){ void* c=icls(fusion,i); if(!c)continue; const char* nm=clsn(c); if(nm&&strcmp(nm,"NetworkRunner")==0){nr=c;break;} }
+        }
+        if(nr){
+            uintptr_t sf=0, instVal=0;
+            for(int ofs=0; ofs<0x300; ofs+=8){
+                uintptr_t Q=0;
+                if(!read8((uintptr_t)nr+ofs,&Q,8)) continue;
+                if(Q<0x10000||(Q&7)) continue;
+                uintptr_t v=0;
+                if(read8(Q+0x20,&v,8)){ if(like_list(v)){ sf=Q; instVal=v; break; } }
+            }
+            if(instVal){
+                int32_t sz=0; uintptr_t items=0;
+                read8(instVal+0x18,&sz,4); read8(instVal+0x10,&items,8);
+                uintptr_t r=0; if(sz>0) read8(items+0x20,&r,8);
+                uintptr_t sm=0; if(r) read8(r+0x58,&sm,8);
+                // require at least 1 player too
+                uintptr_t pld=0; int ppc=0;
+                if(sm){ read8(sm+0x170,&pld,8); if(pld) read8(pld+0x20,&ppc,4); }
+                if(sm && ppc>=1){ runner=r; sim=sm; }
+            }
+        }
+        if(!sim) Sleep(250);
+    }
+    if(!sim){ stg("no runner after 90s\n"); return 1; }
+    sprintf_s(b,sizeof(b),"runner=0x%llX sim=0x%llX\n",(unsigned long long)runner,(unsigned long long)sim); stg(b);
+
     uintptr_t pld=0; read8(sim+0x170,&pld,8);
     uintptr_t pArr=0; int32_t pCount=0;
     read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
@@ -83,7 +94,7 @@ static DWORD WINAPI EspThread(LPVOID){
         if(hash<0) continue;
         if(val!=0){ playerIds[np++]=val; sprintf_s(b,sizeof(b),"player[%d] ref=%d id=%d\n",np-1,key,val); stg(b); }
     }
-    sprintf_s(b,sizeof(b),"players=%d\n",np); stg(b);
+    sprintf_s(b,sizeof(b),"players=%d count=%d\n",np,pCount); stg(b);
 
     uintptr_t ml=0; read8(sim+0x168,&ml,8);
     uintptr_t mArr=0; int32_t mCount=0;
@@ -108,7 +119,6 @@ static DWORD WINAPI EspThread(LPVOID){
         uintptr_t inst=0; read8(meta+0xF0,&inst,8);
         sprintf_s(b,sizeof(b),"==== id=%d inst=0x%llX ====\n",(int)key,(unsigned long long)inst); stg(b);
         if(inst<0x10000){ stg("  no inst\n"); continue; }
-        // NetworkedBehaviours @ +0x70 (array) and NestedObjects @+0x68
         uintptr_t bArr=0, nArr=0;
         read8(inst+0x70,&bArr,8); read8(inst+0x68,&nArr,8);
         int bLen=0; if(bArr>=0x10000) read8(bArr+0x18,&bLen,4);
@@ -117,18 +127,15 @@ static DWORD WINAPI EspThread(LPVOID){
         if(nLen>64) nLen=0;
         sprintf_s(b,sizeof(b),"  behaviours len=%d arr=0x%llX ; nested len=%d arr=0x%llX\n",
             bLen,(unsigned long long)bArr,nLen,(unsigned long long)nArr); stg(b);
-        // behaviours
         for(int bi=0; bi<bLen; bi++){
             uintptr_t bev=0; read8(bArr+0x20+(uintptr_t)bi*8,&bev,8);
             if(bev<0x10000||(bev&7)) continue;
             unsigned char bd[0x300]={0}; read8(bev,bd,0x300);
             uintptr_t vt=0; memcpy(&vt,bd,8);
-            // _renderPosition @ +0xB4
             float rp[3]={0,0,0}; memcpy(rp,&((const unsigned char*)bd)[0xB4],12);
             float rp2[3]={0,0,0}; memcpy(rp2,&((const unsigned char*)bd)[0xB0],12);
             sprintf_s(b,sizeof(b),"   B[%d] vt=0x%llX  @B4=(%.2f,%.2f,%.2f) @B0=(%.2f,%.2f,%.2f)\n",
                 bi,(unsigned long long)vt,rp[0],rp[1],rp[2],rp2[0],rp2[1],rp2[2]); stg(b);
-            // also scan behaviour for a plausible world triple near offsets 0..0x240
             for(int o=0x00;o+12<0x240;o+=4){
                 float f[3]; memcpy(f,bd+o,12);
                 if(live(f[0])&&live(f[1])&&live(f[2])&&f[1]>0&&f[1]<400&&fabsf(f[0])<20000&&fabsf(f[2])<20000){
