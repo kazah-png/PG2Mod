@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <math.h>
 
 static HMODULE ga=nullptr;
 
@@ -109,17 +110,22 @@ static DWORD WINAPI StaticThread(LPVOID){
             sprintf_s(b,sizeof(b),"  dict buckets=0x%llX entries=0x%llX\n",(unsigned long long)buckets,(unsigned long long)entries); stg(b);
             if(entries>0x10000){
                 unsigned char eb[0x240]={0}; read8(entries,eb,sizeof(eb));
-                // find heap pointers with a SHARED klass (candidate Actor/entity objects) and dump their bytes
+                // for each heap qword in the entries, follow to an object and look for a
+                // Unity Transform: contains a plausible Vector3 local-position triple.
                 for(int z=0x0;z<0x240;z+=8){
                     uintptr_t v=0; memcpy(&v,eb+z,8);
                     if(v<0x1000000000ULL || (v&7)) continue;
-                    uint64_t h0=0; SIZE_T rr=0;
-                    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)v,&h0,8,&rr);
-                    if(h0==0x216B0283568ULL){   // known klass seen earlier
-                        unsigned char ob[192]={0}; read8(v,ob,sizeof(ob));
-                        sprintf_s(b,sizeof(b),"   ACTOR? +%03X =0x%llX bytes: ",z,(unsigned long long)v); stg(b);
-                        for(int w=0;w<192;w++){ sprintf_s(b,sizeof(b),"%02X ",ob[w]); stg(b); if((w&15)==15)stg("\n"); }
-                        stg("\n");
+                    // scan the first 0x100 bytes of the object for a plausible position triple
+                    unsigned char ob[0x100]={0}; read8(v,ob,sizeof(ob));
+                    for(int off=0; off+16<0x100; off+=8){
+                        float f0,f1,f2; memcpy(&f0,ob+off,4); memcpy(&f1,ob+off+4,4); memcpy(&f2,ob+off+8,4);
+                        if(f0==f0&&f1==f1&&f2==f2 && f1>-2e3f&&f1<2e3f && f1>-50.0f&&f1<200.0f){
+                            // plausible world-ish triple (y in reasonable range)
+                            double m=sqrt(f0*f0+f1*f1+f2*f2);
+                            if(m>1.0&&m<1e4){
+                                sprintf_s(b,sizeof(b),"POS? obj@%03X =0x%llX off=%03X (%.2f, %.2f, %.2f)\n",z,(unsigned long long)v,off,f0,f1,f2); stg(b);
+                            }
+                        }
                     }
                 }
             }
