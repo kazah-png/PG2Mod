@@ -15,15 +15,20 @@ features it targets. Once it is functional, maintainers can flip it to public.
 
 ```
 .
-├── PG2Mod.cpp        # external launcher (locates/launches game, loads module)
-├── pg2hack.cpp       # internal IL2CPP module (API resolver + class walker)
-├── pg2read.cpp       # external memory-access probe
-├── pg2scan.cpp       # external runtime-structure scanner
-├── pg2meta.cpp       # external IL2CPP CodeRegistration probe
-├── CONTRIBUTING.md
-├── CHANGELOG.md
-├── SECURITY.md
-├── CODE_OF_CONDUCT.md
+├── CMakeLists.txt
+├── src/
+│   ├── launcher/PG2Mod.cpp     # external launcher
+│   ├── module/pg2hack.cpp      # internal IL2CPP module
+│   └── tools/
+│       ├── pg2read.cpp
+│       ├── pg2scan.cpp
+│       └── pg2meta.cpp
+├── scripts/ghidra/il2cpp_find.py
+├── docs/
+│   ├── build.md
+│   └── reverse-engineering-log.md
+├── .github/ (issue/PR templates)
+├── CONTRIBUTING.md · CHANGELOG.md · SECURITY.md · CODE_OF_CONDUCT.md
 ├── DISCLAIMER.md
 └── LICENSE            # MIT
 ```
@@ -54,16 +59,8 @@ verified independently:
 
 Each `.cpp` is self-contained and builds with MSVC x64:
 
-```bash
-# launcher
-cl /nologo /O2 /MT /EHsc /W3 PG2Mod.cpp /Fe:PG2Mod.exe /link user32.lib advapi32.lib
-# internal module (dll)
-cl /nologo /O2 /MT /EHsc /W3 /LD pg2hack.cpp /Fe:pg2hack.dll /link advapi32.lib
-# external probes
-cl /nologo /O2 /MT /EHsc /W3 pg2read.cpp /Fe:pg2read.exe /link psapi.lib
-cl /nologo /O2 /MT /EHsc /W3 pg2scan.cpp /Fe:pg2scan.exe /link psapi.lib
-cl /nologo /O2 /MT /EHsc /W3 pg2meta.cpp /Fe:pg2meta.exe /link psapi.lib
-```
+Both **CMake** and direct MSVC `cl` builds are supported. See
+[`docs/build.md`](docs/build.md) for full instructions and commands.
 
 ### Run
 
@@ -95,9 +92,12 @@ Because `ReadProcessMemory` works against the game process, probes (`pg2read`,
 `pg2scan`, `pg2meta`) can inspect memory **externally** — no injection, no risk of
 crashing the game while hunting structures.
 
-## Reverse-engineering log (build process)
+## Reverse-engineering log
 
-A step-by-step account of how the toolchain was built, so the process is reproducible.
+A step-by-step, build-specific account of how the toolchain was built. The full log
+lives in [`docs/reverse-engineering-log.md`](docs/reverse-engineering-log.md); the
+summary below is kept in sync. This repo stays **private** until the toolchain reaches
+a working state.
 
 1. **Dumped the game.** Recovered `GameAssembly.dll` + `global-metadata.dat` (metadata
    v39, Unity 6000) and produced class/field layouts with Il2CppDumper.
