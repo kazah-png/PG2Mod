@@ -143,10 +143,11 @@ static void paint_frame(HDC dc){
     HGDIOBJ old=(HGDIOBJ)SelectObject(g_memdc,g_membmp);
     // clear to color-key (black = transparent)
     memset(g_bits,0,(size_t)w*h*3);
-    // DEBUG: unconditional bright band to prove the overlay renders
-    RECT dbg={0,0,w,12}; HBRUSH dbr=CreateSolidBrush(RGB(255,0,255)); FillRect(g_memdc,&dbg,dbr); DeleteObject(dbr);
+    // DEBUG: big solid red square in the centre to prove the overlay renders & is on top
+    RECT dbgl={(int)(w*0.5f)-250,(int)(h*0.5f)-150,(int)(w*0.5f)+250,(int)(h*0.5f)+150};
+    HBRUSH dbr=CreateSolidBrush(RGB(255,0,0)); FillRect(g_memdc,&dbgl,dbr); DeleteObject(dbr);
     { char dbgs[64]; sprintf(dbgs,"OVL-DEBUG view=%d ents=%d fov=%.0f",(int)g_hasview,(int)g_ne,g_fov);
-      SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(0,255,255)); RECT dr={10,16,800,40}; DrawTextA(g_memdc,dbgs,-1,&dr,DT_NOCLIP); }
+      SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(0,255,255)); RECT dr={(int)(w*0.5f)-250,(int)(h*0.5f)+160,(int)(w*0.5f)+250,(int)(h*0.5f)+200}; DrawTextA(g_memdc,dbgs,-1,&dr,DT_CENTER|DT_NOCLIP); }
     if(g_hasview){
         float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
         float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
@@ -182,10 +183,11 @@ static DWORD WINAPI OvlThread(LPVOID){
     WNDCLASSEXW wc={0}; wc.cbSize=sizeof(WNDCLASSEXW); wc.lpfnWndProc=ovl_wnd;
     wc.hInstance=GetModuleHandle(NULL); wc.lpszClassName=L"PG2EspOvl";
     RegisterClassExW(&wc);
-    g_ovl=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,L"PG2EspOvl",L"PG2 ESP",
+    g_ovl=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,L"PG2EspOvl",L"PG2 ESP",
         WS_POPUP,0,0,g_sw,g_sh,NULL,NULL,GetModuleHandle(NULL),NULL);
     if(g_ovl){
         SetLayeredWindowAttributes(g_ovl,RGB(0,0,0),255,LWA_COLORKEY); // black = transparent
+        SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         g_w=g_sw; g_h=g_sh;
         ShowWindow(g_ovl,SW_SHOW); stg("overlay ok\n");
     }
@@ -196,6 +198,7 @@ static DWORD WINAPI OvlThread(LPVOID){
         while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
         scan_view();
         refresh_entities();
+        if(g_ovl){ SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE); } // keep on top
         if(g_hasview && g_ne>0 && g_ovl) draw_overlay();
         DWORD now=GetTickCount();
         if(now-lastLog>3000){ char t[80]; sprintf(t,"tick view=%d ents=%d ovl=%d\n",(int)g_hasview,(int)g_ne,(g_ovl!=NULL)); stg(t); lastLog=now; }
