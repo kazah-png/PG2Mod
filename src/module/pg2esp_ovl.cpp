@@ -143,9 +143,7 @@ static void draw_overlay(){
     // clear all pixels to transparent (ARGB 0)
     memset(g_bits,0,(size_t)w*h*4);
 
-    // DEBUG center square (unconditional) - proves render
-    { for(int yy=(h/2-150); yy<(h/2+150); yy++){ for(int xx=(w/2-250); xx<(w/2+250); xx++){
-         if(xx<0||yy<0||xx>=w||yy>=h) continue; BYTE* p=(BYTE*)g_bits+((size_t)yy*w+xx)*4; p[0]=0;p[1]=0;p[2]=255;p[3]=255; } } }
+
 
     if(g_hasview){
         float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
