@@ -36,7 +36,7 @@ static int g_curview=0;
 static float g_bestfov=66.0f;
 static struct E{ int id; float x,y,z,w; } g_ents[256]; static int g_ne=0;
 static int g_sw=1920, g_sh=1080; static float g_fov=66.0f;
-static uintptr_t g_sim=0;
+static uintptr_t g_sim=0; static uintptr_t g_runner=0;
 static volatile LONG g_run=1;
 static volatile int debugged=0;
 
@@ -243,7 +243,7 @@ static uintptr_t find_runner_sim(void){
         if(nr){
             uintptr_t instVal=0;
             for(int ofs=0; ofs<0x300; ofs+=8){ uintptr_t Q=0; if(!rd((uintptr_t)nr+ofs,&Q,8))continue; if(Q<0x10000||(Q&7))continue; uintptr_t v=0; if(rd(Q+0x20,&v,8)){ if(like_list(v)){ instVal=v; break; } } }
-            if(instVal){ int32_t sz=0; uintptr_t items=0; rd(instVal+0x18,&sz,4); rd(instVal+0x10,&items,8); uintptr_t r=0; if(sz>0)rd(items+0x20,&r,8); uintptr_t sm=0; if(r)rd(r+0x58,&sm,8); if(sm>=0x10000) sim=sm; }
+            if(instVal){ int32_t sz=0; uintptr_t items=0; rd(instVal+0x18,&sz,4); rd(instVal+0x10,&items,8); uintptr_t r=0; if(sz>0)rd(items+0x20,&r,8); uintptr_t sm=0; if(r)rd(r+0x58,&sm,8); if(sm>=0x10000){ sim=sm; g_runner=r; } }
         }
         if(!sim) Sleep(250);
     }
@@ -269,9 +269,12 @@ static DWORD WINAPI OvlThread(LPVOID){
         refresh_entities();
         // if no sim or no entities this pass and it's been a while, re-locate the sim
         // (survives map/round changes where the runner is recreated)
-        if((!g_sim || g_ne==0)){
+        // re-derive sim by PURE MEMORY from the cached runner (no il2cpp calls on ticks:
+        // calling the managed runtime from this external thread faults the game).
+        if(!g_sim && g_runner){ uintptr_t ns=0; if(rd(g_runner+0x58,&ns,8)&&ns>=0x10000) g_sim=ns; }
+        if(!g_sim){
             static DWORD lastRel=0;
-            if(GetTickCount()-lastRel>5000){ lastRel=GetTickCount(); uintptr_t ns=find_runner_sim(); if(ns) g_sim=ns; }
+            if(GetTickCount()-lastRel>6000){ lastRel=GetTickCount(); uintptr_t ns=find_runner_sim(); if(ns) g_sim=ns; }
         }
         if(g_ovl) draw_overlay();
         DWORD now=GetTickCount();
