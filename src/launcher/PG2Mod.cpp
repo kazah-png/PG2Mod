@@ -294,9 +294,19 @@ int main(int argc, char** argv){
     }
     printf("[*] dll: %s\n", dllPath);
 
-    // remote LoadLibraryA injection (PG2 has no kernel AC; robust CRT init)
+    bool useMap = (argc >= 4 && !_stricmp(argv[3], "map"));
     bool injected = false;
-    {
+    if (useMap){
+        // manual map + run entry
+        DWORD entryRva = 0;
+        if (ManualMap(hp, dllPath, &entryRva)){
+            printf("[*] manual map ok, entry 0x%X\n", entryRva);
+            injected = true;   // DllMain ran via the remote thread
+        } else {
+            printf("[!] manual map fallo.\n");
+        }
+    } else {
+        // remote LoadLibraryA injection (default)
         HMODULE k32 = GetModuleHandleA("kernel32.dll");
         FARPROC pLoadLib = GetProcAddress(k32, "LoadLibraryA");
         SIZE_T len = strlen(dllPath) + 1;
