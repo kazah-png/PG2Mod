@@ -53,9 +53,12 @@ static void scan_matrices(){
                 for(size_t i=0;i+64<sz;i+=16){
                     const float* m=(const float*)(pb+i);
                     float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
-                    if(m[15]==0.0f && m[12]==0.0f && m[13]==0.0f && m[14]==0.0f
-                       && m[3]==0.0f && m[7]==0.0f && m[11] < -0.5f
-                       && (m[5]>0.5f&&m[5]<5000.0f) && (m[0]>0.2f&&m[0]<5000.0f) && (c0>0.01f&&c0<2.5e7f)){
+                    bool finite_proj = (m[11]==m[11] && m[10]==m[10] && m[5]==m[5] && m[0]==m[0]);
+                    float abs11=fabsf(m[11]);
+                    if(finite_proj && m[15]==0.0f && m[12]==0.0f && m[13]==0.0f && m[14]==0.0f
+                       && m[3]==0.0f && m[7]==0.0f && m[11] < -0.2f && abs11<8.0f
+                       && m[10]<0.0f && m[10]>-2.0e6f
+                       && (m[5]>0.2f&&m[5]<4.0e6f) && (m[0]>0.2f&&m[0]<4.0e6f)){
                         if(g_nproj<MAXPROJ){ memcpy(g_proj[g_nproj++],m,64); }
                         if(g_nproj>=12) { base=ok+mbi.RegionSize; visited=999999999; break; }
                     }
