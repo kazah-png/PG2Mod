@@ -231,6 +231,12 @@ static DWORD WINAPI OvlThread(LPVOID){
         SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         scan_view();
         refresh_entities();
+        // if no sim or no entities this pass and it's been a while, re-locate the sim
+        // (survives map/round changes where the runner is recreated)
+        if((!g_sim || g_ne==0)){
+            static DWORD lastRel=0;
+            if(GetTickCount()-lastRel>5000){ lastRel=GetTickCount(); uintptr_t ns=find_runner_sim(); if(ns) g_sim=ns; }
+        }
         if(g_ovl) draw_overlay();
         DWORD now=GetTickCount();
         if(now-lastLog>3000){ char t[80]; sprintf(t,"tick view=%d ents=%d ovl=%d\n",(int)g_hasview,(int)g_ne,(g_ovl!=NULL)); stg(t); lastLog=now; }
