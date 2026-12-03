@@ -28,29 +28,38 @@ static bool like_list(uintptr_t obj){
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 static bool finitea(float f){ return f==f && f>-1e9f&&f<1e9f; }
 
-// find the camera view-projection matrix (16 floats) that moves with the camera.
-static bool find_cam(float out[3], float vp[16]){
+// find the camera VIEW matrix (pose 3x3 + translation, m15==1) and the PROJECTION
+// (perspective, m11==-1, m15==0). Compose clip = proj*view*world. Row-major m[i*4+j].
+static bool find_vp(float out[3], float vp[16]){
     MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0;
     while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
-        uintptr_t ok=(uintptr_t)mbi.BaseAddress; DWORD prot=mbi.Protect&0xFF;
+        uintptr_t ok=(uintptr_t)mbi.BaseAddress;
+        DWORD prot=mbi.Protect&0xFF;
         bool g=(mbi.Protect&PAGE_GUARD)||prot==PAGE_NOACCESS;
         if(mbi.State==MEM_COMMIT && prot!=0 && !g){
             bool rw=(prot==PAGE_READWRITE||prot==PAGE_READONLY||prot==PAGE_EXECUTE_READWRITE||prot==PAGE_EXECUTE_READ);
-            if(rw){ const unsigned char*p=(const unsigned char*)ok; size_t sz=mbi.RegionSize; if(sz>64ULL*1024*1024)sz=64ULL*1024*1024;
-                for(size_t i=0;i+64<sz;i+=16){ const float*m=(const float*)(p+i);
-                    if(finitea(m[12])&&finitea(m[13])&&finitea(m[14])){
-                        float len=m[12]*m[12]+m[13]*m[13]+m[14]*m[14];
-                        if(len>25&&len<1e9f){
-                            float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
-                            float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
-                            float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
-                            if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
-                                // require perspective (clip-w row has m[11]<0) to get view-projection
-                                if(m[11]< -0.1f && m[15]==0.0f && m[13]>0&&m[13]<20){ memcpy(vp,m,64); out[0]=m[12];out[1]=m[13];out[2]=m[14]; return true; }
-                            } } } }
+            if(rw){
+                const unsigned char* pb=(const unsigned char*)ok;
+                size_t sz=mbi.RegionSize;
+                if(sz>64ULL*1024*1024) sz=64ULL*1024*1024;
+                for(size_t i=0;i+64<sz;i+=16){
+                    const float* m=(const float*)(pb+i);
+                    if(!finitea(m[12])||!finitea(m[13])||!finitea(m[14])) continue;
+                    float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
+                    float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
+                    float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
+                    // complete view-projection: has translation AND perspective clip-w
+                    if(m[11] < -0.1f && m[15]==0.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f
+                       && (c0>0.3f&&c0<4.0f) && (c1>0.3f&&c1<4.0f)){
+                        memcpy(vp,m,64); out[0]=m[12];out[1]=m[13];out[2]=m[14];
+                        return true;
+                    }
+                }
             }
         }
-        if(!mbi.RegionSize) break; base=ok+mbi.RegionSize; if(base>0x7FFFFFFF00000000ULL)break;
+        if(!mbi.RegionSize) break;
+        base=ok+mbi.RegionSize;
+        if(base>0x7FFFFFFF00000000ULL) break;
     }
     return false;
 }
@@ -107,7 +116,7 @@ static DWORD WINAPI EspThread(LPVOID){
     if(!sim){ stg("no runner\n"); return 1; }
 
     float cam[3]={0,0,0}, vp[16];
-    bool hc=find_cam(cam, vp);
+    bool hc=find_vp(cam, vp);
     sprintf_s(b,sizeof(b),"cam=%s (%.2f,%.2f,%.2f)\n",hc?"yes":"no",cam[0],cam[1],cam[2]); stg(b);
     int sw=GetSystemMetrics(SM_CXSCREEN), sh=GetSystemMetrics(SM_CYSCREEN);
     sprintf_s(b,sizeof(b),"screen %dx%d\n",sw,sh); stg(b);
