@@ -240,14 +240,22 @@ static DWORD WINAPI EspThread(LPVOID){
     // the most entities truly inside the window, tie-broken by smallest center distance
     int bestP=-1; float bestScoreV=1e18f; float bestVp[16]; int bestOn=0;
     for(int pi=0; pi<g_nproj; pi++){
-        float vp[16];
         const float*p=g_proj[pi];
-        // if it already carries translation it's a full VP; else compose with view
         bool full=(fabsf(p[12])>0.01f || fabsf(p[13])>0.01f || fabsf(p[14])>0.01f);
-        if(full) memcpy(vp,p,64); else mul4(p, g_view, vp);
-        float cent=0; int on=score_proj(vp,sw,sh,ents,ne,&cent);
-        if(on>bestOn || (on==bestOn && cent<bestScoreV)){
-            bestP=pi; bestOn=on; bestScoreV=cent; memcpy(bestVp,vp,64);
+        // try several conventions; keep the best one (direct VP, proj*view, view*proj, proj*viewT)
+        float cands[4][16]; int nc=0;
+        if(full){ memcpy(cands[nc++],p,64); }
+        else { mul4(p,g_view,cands[nc++]); }
+        mul4(p,g_view,cands[nc]); float* v2=cands[nc++];
+        mul4(g_view,p,cands[nc]); nc++;
+        // view transpose compose
+        float vt[16]; for(int r=0;r<4;r++)for(int c=0;c<4;c++) vt[r*4+c]=g_view[c*4+r];
+        float v3[16]; mul4(p,vt,v3); memcpy(cands[nc++],v3,16);
+        for(int k=0;k<nc;k++){
+            float cent=0; int on=score_proj(cands[k],sw,sh,ents,ne,&cent);
+            if(on>bestOn || (on==bestOn && cent<bestScoreV)){
+                bestP=pi; bestOn=on; bestScoreV=cent; memcpy(bestVp,cands[k],64);
+            }
         }
     }
     if(bestP<0){ stg("no projection works\n"); return 1; }
