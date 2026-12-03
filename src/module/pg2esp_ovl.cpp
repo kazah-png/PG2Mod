@@ -122,12 +122,16 @@ static int proj_p(const float vp[16], float x,float y,float z,float&sx,float&sy)
 static HWND g_ovl=NULL;
 static HDC g_memdc=NULL; static HBITMAP g_membmp=NULL; static void* g_bits=NULL;
 static int g_w=1920, g_h=1080;
+static void paint_frame(HDC dc);
 static LRESULT CALLBACK ovl_wnd(HWND h,UINT m,WPARAM w,LPARAM l){
-    if(m==WM_PAINT){ PAINTSTRUCT ps; BeginPaint(h,&ps); EndPaint(h,&ps); return 0; }
+    if(m==WM_PAINT){ PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps); paint_frame(dc); EndPaint(h,&ps); return 0; }
+    if(m==WM_ERASEBKGND) return 1;
     return DefWindowProcW(h,m,w,l);
 }
 
-static void draw_overlay(){
+static void draw_overlay(){ if(g_ovl) InvalidateRect(g_ovl,NULL,FALSE); }
+
+static void paint_frame(HDC dc){
     if(!g_ovl) return;
     int w=g_w,h=g_h;
     HDC sdc=GetDC(g_ovl);
@@ -163,8 +167,8 @@ static void draw_overlay(){
     // HUD: always show detection status (proves overlay renders)
     { char hud[64]; sprintf(hud,"PG2 ESP: view=%d ents=%d",(int)g_hasview,(int)g_ne);
       SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(0,255,0)); RECT hr={20,20,600,50}; DrawTextA(g_memdc,hud,-1,&hr,DT_NOCLIP); }
-    // blit via BitBlt into the color-keyed layered window
-    BitBlt(sdc,0,0,w,h,g_memdc,0,0,SRCCOPY);
+    // blit out to the caller's DC (the layered window paint DC)
+    BitBlt(dc,0,0,w,h,g_memdc,0,0,SRCCOPY);
     ReleaseDC(g_ovl,sdc);
     SelectObject(g_memdc,old);
 }
