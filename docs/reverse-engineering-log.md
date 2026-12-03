@@ -183,3 +183,16 @@ Because the IL2CPP API is **exported**, its function bodies can be read from the
 
 New tool `pg2walk.exe` walks **domain → assemblies → images** fully externally and
 prints each image's name + type count. `pebytes.c` reads raw PE bytes at an RVA.
+
+## 12. External domain-resolution: current blocker
+
+The decoded domain slot for the live session did not yield a usable `Il2CppDomain*`:
+reading the decoded globals produced non-pointer values, and a self-verifying probe
+that tries each window slot as a domain (checking `[domain+0]` as an assemblies list,
+`[domain+8]` as its end) found **no valid candidate**. The Unity 6000 runtime layout
+for locating the current domain diverges from the metadata-view struct used here.
+
+**Status:** the fully-external object walk is stalled at the domain/class-resolution
+step. All tooling (pebytes, pg2walk, pg2probe, pg2live, pg2move, offset probe) and the
+v39 SDK are committed. This is the documented hard limit of the no-injection external
+route on this build.
