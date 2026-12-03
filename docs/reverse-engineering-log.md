@@ -255,3 +255,15 @@ That would carry an unacceptable bugcheck (BSOD) risk against the operator's
 explicit safety requirement. Option 1 stays implemented-but-unbuilt until a clean
 kernel toolchain is available; work moves back to the zero-risk user-mode/OBS path
 or awaits an explicit, informed go-ahead to force the kernel build.
+
+## 2026-12-03 — Full v39 SDK decompiled (Il2CppInspectorRedux)
+
+Generated `sdkdump2/cs/il2cpp.cs` (56 MB) from GameAssembly.dll + global-metadata.dat
+(v39.0-TypeDefinitionIndex2_GenericContainerIndex2_TypeIndex4_ParameterIndex4).
+Key exact offsets captured:
+
+- `PlayerSimulationData` (Fusion): Player `+0x00`, Object(NetworkId) `+0x04`, Actor(int) `+0x08`.
+- `NetworkTRSPData.Position` (Vector3) `+0x08` (interpolated world position; SIZE 56).
+- `PlayerMob` (Psa ECS): DronePoint `+0x90`, ShieldPoint `+0x98`, `_presentDroneAnchor` `+0xA0`.
+- `PlayerNetworkObject` (Fusion NetworkBehaviour): `_PlayerAvatar`(PlayerMob) `+0x68`, `_UserId` `+0x70`, `_Nickname` `+0x78`.
+- `PlayerMobBeh`: `_playerMob` `+0x50`.
