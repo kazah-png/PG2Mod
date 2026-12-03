@@ -196,3 +196,21 @@ for locating the current domain diverges from the metadata-view struct used here
 step. All tooling (pebytes, pg2walk, pg2probe, pg2live, pg2move, offset probe) and the
 v39 SDK are committed. This is the documented hard limit of the no-injection external
 route on this build.
+
+## 13. Kernel manual-map works; execution gate differs (oredia/OBS)
+
+The LoadLibrary block was bypassed via the vulnerable-driver manual mapper (orelia).
+The drive maps and the module is written into the game process (imports + relocs
+resolved) — a real breakthrough. Two execution modes remain gated:
+
+- **DllMain mode**: needs an exported `DllMain` (added) and the **OBS game-capture
+  graphics-hook64.dll Present hook** to fire. PG2 is Direct3D 11 (Unity 6000.3.14),
+  the hook loads, but the `Present` slot never executes for this game's render path
+  ("No startup observed across 24 slots").
+- **Reflective mode**: needs an exported `reflective_loader` (implemented,
+  `pg2sdk_reflect.dll`, Win32-only I/O, no CRT). Same Present hook gate applies.
+
+So code is mapped into the process but the execution vector (the OBS Present hook the
+injector uses for AC-safety) is incompatible with this title. Next step if pursued:
+modify the orelia injector/shellcode to execute the payload via a direct kernel
+thread (bypassing the Present gate), which is a substantial build.
