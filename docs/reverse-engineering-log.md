@@ -71,6 +71,28 @@ to try to isolate the live view matrix (matrices that change between two snapsho
 from static/baked ones; with the type information from §7 the true view matrix can be
 identified precisely.
 
+## 8b. Live camera view matrix recovered (external)
+
+A two-pass scan (`pg2live`) reliably recovers the live camera **view matrix** in a
+game session by matching an orthonormal 3×3 rotation block together with a
+translation row that changes when the camera moves. Layout confirmed:
+
+- **Row-major**; rotation in the upper-left 3×3; last row = `(-camX, -camY, -camZ, 1)`.
+- Each session it re-locates the matrix by scan, so the external cheat does not rely
+  on frozen offsets.
+- Combines with the already-found **projection** matrix (perspective, `m[11] == -1`,
+  focal `m[0]`/`m[5]`) to produce the world→clip transform required by the ESP.
+
+Example live view (one of several Unity camera copies, clean rotation):
+
+```
+camPos=(1.2, -2.3, -44.3)
+-0.8748  0.0039 -0.4844  0.0000
+-0.0052  0.9998  0.0175  0.0000
+ 0.4844  0.0178 -0.8747  0.0000
+-1.1825  2.2900 44.2795  1.0000
+```
+
 ## 9. On-process DLL loading is blocked
 
 A series of controlled injections (via `LoadLibraryA` from the launcher) were tried
