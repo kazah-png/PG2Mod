@@ -142,12 +142,16 @@ static void calibrate_vp(float* out_vp){
     float aspect=(float)g_sw/(float)g_sh;
     int bestOn=0; float bestScore=0; int did=false; memcpy(out_vp,g_view,64);
     int nviews = g_nviewc>0?g_nviewc:1;
+    // only apply the camera bonus per-view when we have real cached views (g_camc is only
+    // valid alongside g_viewc). When g_nviewc==0 fall back to the safe ovl16 behaviour.
+    int nidx=-1; bool haveCam = (g_nviewc>0);
     for(int vi=0; vi<nviews; vi++){
         const float* V = vi<g_nviewc? g_viewc[vi] : g_view;
-        float camX=g_camc[vi][0],camY=g_camc[vi][1],camZ=g_camc[vi][2];
-        // nearest entity to THIS candidate camera = local player (for the real camera)
-        int nidx=-1; float ndd=1e18f;
-        for(int k=0;k<g_ne;k++){ float dx=g_ents[k].x-camX,dy=g_ents[k].y-camY,dz=g_ents[k].z-camZ; float d=dx*dx+dy*dy+dz*dz; if(d<ndd){ndd=d;nidx=k;} }
+        float camX=0,camY=0,camZ=0; if(haveCam){ camX=g_camc[vi][0];camY=g_camc[vi][1];camZ=g_camc[vi][2]; }
+        if(haveCam){ // nearest entity to THIS candidate camera = local player (for the real camera)
+            float ndd=1e18f; nidx=-1;
+            for(int k=0;k<g_ne;k++){ float dx=g_ents[k].x-camX,dy=g_ents[k].y-camY,dz=g_ents[k].z-camZ; float d=dx*dx+dy*dy+dz*dz; if(d<ndd){ndd=d;nidx=k;} }
+        }
         for(int fi=0; fi<9; fi++){ // 60..100, matching pg2esp
             float fov=60.0f+fi*5.0f; float frad=fov*3.14159265f/180.0f; float f=1.0f/tanf(frad*0.5f);
             float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0.0f;
