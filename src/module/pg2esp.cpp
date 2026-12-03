@@ -1,6 +1,7 @@
-// pg2esp.cpp - dump the player raw state block as hex + floats. Read-only.
-// No filtering assumptions: print each 4-byte word of the state block both as hex
-// and as float, so we can SEE any position. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp
+// pg2esp.cpp - deep-dump candidate pointers inside the player's NetworkObjectMeta,
+// find which is a NetworkObject (has a list-like NetworkedBehaviours at +0x70) so we
+// can read NetworkTransform._renderPosition. Read-only, no runtime calls.
+// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll /link user32.lib
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -102,30 +103,34 @@ static DWORD WINAPI EspThread(LPVOID){
         bool isP=false;
         for(int pi=0;pi<np;pi++){ if(playerIds[pi]==(int)key){ isP=true; break; } }
         if(!isP) continue;
-        uintptr_t snap=0; read8(meta+0x20,&snap,8);
-        uintptr_t rawp=0; if(snap>=0x10000) read8(snap+0x28,&rawp,8);
-        if(rawp<0x10000){ sprintf_s(b,sizeof(b),"id=%d raw=0\n",(int)key); stg(b); continue; }
-        int wc=0; read8(rawp+4,&wc,2);
-        if(wc<8||wc>256) wc=96;
-        unsigned char sb[0x400]={0}; size_t nbytes=(size_t)wc*4; if(nbytes>0x400)nbytes=0x400;
-        read8(rawp,sb,nbytes);
-        sprintf_s(b,sizeof(b),"== id=%d wc=%d raw=0x%llX (%d bytes) ==\n",(int)key,wc,(unsigned long long)rawp,(int)nbytes); stg(b);
-        for(int k=0;k<(int)nbytes;k+=16){
-            int row=(int)strlen(b); (void)row;
-            sprintf_s(b,sizeof(b),"  %04X:",k); stg(b);
-            for(int j=0;j<16 && k+j<(int)nbytes;j++){ char t[8]; sprintf_s(t,sizeof(t)," %02X",sb[k+j]); stg(t); }
-            stg("\n");
-        }
-        stg("  floats (hex/float):\n");
-        for(int k=0;k+4<=(int)nbytes;k+=4){
-            float f; memcpy(&f,sb+k,4);
-            int iv; memcpy(&iv,sb+k,4);
-            char t[96]; sprintf_s(t,sizeof(t),"   %04X: %08X  %.4f\n",k,(unsigned)iv,f); stg(t);
+
+        sprintf_s(b,sizeof(b),"== id=%lld meta=0x%llX ==\n",(long long)key,(unsigned long long)meta); stg(b);
+        // for every qword slot in the meta that's a plausible heap pointer, classify:
+        // - NetworkObject-like: has a list-like ptr at +0x70 (NetworkedBehaviours) and +0x38 ~ meta
+        // - snapshot-like: its +0x28 reads a raw header with +0==key
+        // - Unity object-like: has list-like at +0x10 or +0x18
+        for(int off=0; off<0x180; off+=8){
+            uintptr_t v=0; read8(meta+off,&v,8);
+            if(v<0x10000||(v&7)) continue;
+            // NetworkObject test: read +0x70 as array-like, +0x38 as ptr, +0x20 has nonzero Ptr
+            uintptr_t nb=0, m38=0, p20=0;
+            read8(v+0x70,&nb,8); read8(v+0x38,&m38,8); read8(v+0x20,&p20,8);
+            bool netObj = (nb>0x10000 || m38>0x10000) && p20>0 && p20<0x100000000ULL;
+            // snapshot test
+            uintptr_t rp=0; read8(v+0x28,&rp,8);
+            int hid=0; if(rp>=0x10000) read8(rp,&hid,4);
+            bool snapKey = (hid==(int)key);
+            // behaviour test: has _renderPosition-ish floats somewhere early + a Unity transform ptr
+            unsigned char vd[0x40]={0}; read8(v,vd,0x40);
+            uintptr_t vt=0; memcpy(&vt,vd,8);
+            sprintf_s(b,sizeof(b),"  @%03X 0x%llX  netObj=%d  snap@+28(key=%d)=%d  vt=0x%llX nb=0x%llX m38=0x%llX p20=0x%llX\n",
+                off,(unsigned long long)v,(int)netObj,hid,(int)snapKey,(unsigned long long)vt,
+                (unsigned long long)nb,(unsigned long long)m38,(unsigned long long)p20); stg(b);
         }
         stg("\n");
         reported++;
     }
-    sprintf_s(b,sizeof(b),"done reported=%d\n",reported); stg(b);
+    stg("done\n");
     return 0;
 }
 
