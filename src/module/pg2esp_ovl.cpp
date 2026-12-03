@@ -37,6 +37,7 @@ static int g_curview=0;
 static float g_bestfov=66.0f;
 static struct E{ int id; float x,y,z,w; } g_ents[256]; static int g_ne=0;
 static int g_sw=1920, g_sh=1080; static float g_fov=66.0f;
+static int g_offx=0, g_offy=0;                 // game window client origin on screen (title bar offset)
 static uintptr_t g_sim=0; static uintptr_t g_runner=0;
 static volatile LONG g_run=1;
 static volatile int debugged=0;
@@ -134,6 +135,22 @@ static int proj_p(const float vp[16], float x,float y,float z,float&sx,float&sy)
     sy=(1.0f-cy/cw)*0.5f*(float)g_sh;
     if(sx<-5.0f||sx>(float)g_sw+5.0f||sy<-5.0f||sy>(float)g_sh+5.0f) return 0; // must be onscreen
     return 1;
+}
+
+// find the game window's client origin on screen (windowed + title bar shifts it).
+// Draw coords are in the game client space 0..g_sw,g_sh; adding this offset maps them
+// to the actual screen position where the game paints. This fixes the ~31px misalign.
+static void update_window_offset(){
+    HWND game=nullptr;
+    EnumWindows([](HWND h,LPARAM lp)->BOOL{
+        DWORD pid=0; GetWindowThreadProcessId(h,&pid);
+        if(pid==GetCurrentProcessId() && IsWindowVisible(h)){
+            char t[32]={0}; GetWindowTextA(h,t,31);
+            if(t[0] && strcmp(t,"PG2 ESP")!=0){ *(HWND*)lp=h; return FALSE; }
+        }
+        return TRUE;
+    },(LPARAM)&game);
+    if(game){ POINT p={0,0}; if(ClientToScreen(game,&p)){ g_offx=p.x; g_offy=p.y; } }
 }
 // count onscreen entities + spread (stddev of dist-to-center). Copy of pg2esp's score.
 static int score_proj(const float vp[16], const E*ents,int ne,float*cent){
@@ -249,10 +266,12 @@ static void draw_overlay(){
             if(hei<2.0f) hei=20.0f;
             // hard-clamp the box to the screen so a degenerate projection can never
             // drive a runaway pixel loop (left/t huge-negative -> hang/crash)
-            int left=(int)(hx-wdth*0.5f); if(left<0)left=0; if(left>=g_sw)left=g_sw-1;
-            int right=(int)(hx+wdth*0.5f); if(right>g_sw-1)right=g_sw-1; if(right<0)right=0;
-            int t=(int)top; if(t<0)t=0; if(t>=g_sh)t=g_sh-1;
-            int b=(int)bot; if(b>g_sh-1)b=g_sh-1; if(b<0)b=0;
+            // shift draw coords by the game-window client offset (title bar/margins)
+            hx+=g_offx; fx+=g_offx; top+=g_offy; bot+=g_offy;
+            int left=(int)(hx-wdth*0.5f); if(left<g_offx)left=g_offx; if(left>=g_sw)left=g_sw-1;
+            int right=(int)(hx+wdth*0.5f); if(right>g_sw-1)right=g_sw-1; if(right<g_offx)right=g_offx;
+            int t=(int)top; if(t<g_offy)t=g_offy; if(t>=g_sh)t=g_sh-1;
+            int b=(int)bot; if(b>g_sh-1)b=g_sh-1; if(b<g_offy)b=g_offy;
             if(right<left)right=left; if(b<t)b=t;
             drawn++;
             for(int yy=t;yy<=b;yy++){ BYTE* row=(BYTE*)g_bits+(size_t)yy*g_sw*4; for(int xx=left;xx<=right;xx++){
@@ -323,6 +342,7 @@ static DWORD WINAPI OvlThread(LPVOID){
         MSG msg;
         while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
         SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        update_window_offset();
         scan_view();
         refresh_entities();
         // if no sim or no entities this pass and it's been a while, re-locate the sim
