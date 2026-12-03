@@ -1,9 +1,8 @@
-// pg2esp.cpp - scan ALL metas with TRSP flag, read position from raw header.
-// Player objects carry no main-TRSP (flags 0x20); their body/avatar objects do
-// (flags |= 8). Iterate the whole _metaLookup, snapshot@meta+0x20, raw header,
-// flags@raw+24; if flags&8 -> NetworkTRSPData follows 20-word header => pos@raw+88.
-// Mark ids that match players. Read-only, no runtime calls.
-// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll /link user32.lib
+// pg2esp.cpp - scan the PLAYER's raw state block for world-position candidates.
+// The header raw (snapshot._ptr) blocks the NetworkObject state: 20-word header
+// followed by behaviour data (incl. any NetworkTransform TRSP). Dump the state block
+// of each player object and locate plausible world triples => gives the exact TRSP offset.
+// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -29,7 +28,6 @@ static bool like_list(uintptr_t obj){
     return false;
 }
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
-static bool sane(float*f){ return live(f[0])&&live(f[1])&&live(f[2]); }
 
 static DWORD WINAPI EspThread(LPVOID){
     clr();
@@ -78,7 +76,6 @@ static DWORD WINAPI EspThread(LPVOID){
     uintptr_t pld=0; read8(sim+0x170,&pld,8);
     uintptr_t pArr=0; int32_t pCount=0;
     read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
-    // local player is the one with input authority (ref==something) - just mark all alive player ids
     int playerIds[16]={0}; int np=0;
     for(int i=0;i<pCount && i<16;i++){
         int hash=0,next=0,key=0,val=0;
@@ -95,8 +92,8 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"metaLookup count=%d\n",mCount); stg(b);
     if(mCount>32768) mCount=32768;
 
-    int trsp=0, reported=0;
-    for(int i=0;i<mCount;i++){
+    int reported=0;
+    for(int i=0;i<mCount && reported<64;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
         uintptr_t e=mArr+0x20+(uintptr_t)i*24;
         read8(e,&hash,4);
@@ -105,24 +102,38 @@ static DWORD WINAPI EspThread(LPVOID){
         if(nxt==-1) continue;
         read8(e+8,&key,8); read8(e+16,&meta,8);
         if(meta<0x10000||(meta&7)) continue;
+        bool isP=false;
+        for(int pi=0;pi<np;pi++){ if(playerIds[pi]==(int)key){ isP=true; break; } }
+        if(!isP) continue;
         uintptr_t snap=0; read8(meta+0x20,&snap,8);
         uintptr_t rawp=0; if(snap>=0x10000) read8(snap+0x28,&rawp,8);
-        if(rawp<0x10000) continue;
-        int flags=0; read8(rawp+24,&flags,4);
-        if(!(flags&8)) continue;   // only TRSP objects
-        trsp++;
-        float pos[3]={0,0,0};
-        memcpy(pos,&((const unsigned char*)rawp)[88],12);
-        float posb[3]={0,0,0}; memcpy(posb,&((const unsigned char*)rawp)[80],12);
-        bool isP=false;
-        for(int pi=0;pi<np;pi++) if(playerIds[pi]==(int)key) isP=true;
-        // pick whichever is sane
-        const char*tag=isP?"<PLAYER>":"";
-        sprintf_s(b,sizeof(b),"TRSP id=%d %s flags=%X p88=(%.1f,%.1f,%.1f) p80=(%.1f,%.1f,%.1f)\n",
-            (int)key,tag,flags,pos[0],pos[1],pos[2],posb[0],posb[1],posb[2]); stg(b);
-        if(++reported>160) break;
+        if(rawp<0x10000){ sprintf_s(b,sizeof(b),"id=%d raw=0\n",(int)key); stg(b); continue; }
+        // read state block (header + behaviour data)
+        unsigned char sb[0x400]={0}; read8(rawp,sb,0x400);
+        // header words
+        int flags=0; memcpy(&flags,sb+24,4);
+        int wc=0,bc=0; memcpy(&wc,sb+4,2); memcpy(&bc,sb+6,2);
+        int stateauth=0; memcpy(&stateauth,sb+32,4);
+        sprintf_s(b,sizeof(b),"== id=%d flags=%X wc=%d bc=%d stateAuth=%d raw=0x%llX ==\n",
+            (int)key,flags,wc,bc,stateauth,(unsigned long long)rawp); stg(b);
+        // find world triples (y plausibly 0..300, magnitude sane, |x|,|z|<1e4)
+        int found=0;
+        for(int o=0x00; o+12<0x400 && found<20; o+=4){
+            float f[3]; memcpy(f,sb+o,12);
+            if(live(f[0])&&live(f[1])&&live(f[2])){
+                if(f[1]>-100&&f[1]<400&&fabsf(f[0])<2e4f&&fabsf(f[2])<2e4f){
+                    float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
+                    if(d2>1.0f&&d2<1e8f && fabsf(f[0])+fabsf(f[1])+fabsf(f[2])>2.0f){
+                        sprintf_s(b,sizeof(b),"  o=%04X (%.2f, %.2f, %.2f)\n",o,f[0],f[1],f[2]); stg(b);
+                        found++;
+                    }
+                }
+            }
+        }
+        stg("\n");
+        reported++;
     }
-    sprintf_s(b,sizeof(b),"done trsp=%d reported=%d\n",trsp,reported); stg(b);
+    sprintf_s(b,sizeof(b),"done reported=%d\n",reported); stg(b);
     return 0;
 }
 
