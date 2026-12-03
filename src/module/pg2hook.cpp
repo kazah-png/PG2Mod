@@ -67,31 +67,38 @@ static void run_once(void){
     for(size_t i=0;i<cn;i++){ void* c=icls(fusion,i); if(!c) continue; const char* nm=clsn(c); if(nm&&strcmp(nm,"NetworkRunner")==0){nr=c;break;} }
     if(!nr){ stg("HOOK: no NetworkRunner class\n"); return; }
 
-    // minimal, fast: find the _instances static field and read the runner list
+    // buffered: accumulate everything, write ONCE at the end (heavy I/O in Present crashes)
+    static char out[8192]; int oat=0;
+    auto emit=[&](const char* s){ size_t l=strlen(s); if(oat+(int)l<(int)sizeof(out)){ memcpy(out+oat,s,l); oat+=(int)l; } };
     char b[160];
     void* fld=nullptr; void* instF=nullptr;
     {
         void* it=nullptr;
         while((fld=cfl(nr,&it))){ const char*nm=fnm(fld); if(nm&&strcmp(nm,"_instances")==0){instF=fld;break;} }
     }
-    if(!instF){ stg("HOOK: no _instances field\n"); return; }
-    stg("HOOK: _instances field found\n");
+    if(!instF){ emit("no _instances field\n"); goto flush_out; }
+    emit("_instances found\n");
     uintptr_t value=0;
-    fsg(instF,&value);   // on game thread -> valid
-    sprintf_s(b,sizeof(b),"  static0x20=0x%llX\n",(unsigned long long)value);
-    stg(b);
-    if(!value) return;
-    // List<NetworkRunner>: _items@+0x10, _size@+0x18
-    size_t size=0; SIZE_T rd=0; uintptr_t items=0;
-    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(value+0x18),&size,sizeof(size),&rd);
-    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(value+0x10),&items,sizeof(items),&rd);
-    sprintf_s(b,sizeof(b),"  list size=%zu items=0x%llX\n",size,(unsigned long long)items);
-    stg(b);
-    for(unsigned i=0;i<size&&i<24;i++){
-        uintptr_t r=0; ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(items+i*8),&r,sizeof(r),&rd);
-        sprintf_s(b,sizeof(b),"    runner[%u]=0x%llX\n",i,(unsigned long long)r);
-        stg(b);
-    }
+    fsg(instF,&value);
+    sprintf_s(b,sizeof(b),"static0x20=0x%llX\n",(unsigned long long)value); emit(b);
+    if(!value) goto flush_out;
+    // raw object bytes
+    unsigned char raw[96]; SIZE_T rd=0;
+    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)value,raw,sizeof(raw),&rd);
+    emit("obj bytes: ");
+    for(int i=0;i<96;i++){ sprintf_s(b,sizeof(b),"%02X ",raw[i]); emit(b); }
+    emit("\n");
+    uintptr_t q[12]; memcpy(q,raw,sizeof(q));
+    sprintf_s(b,sizeof(b),"q2(+0x10)=0x%llX q3(+0x18)=0x%llX\n",(unsigned long long)q[2],(unsigned long long)q[3]); emit(b);
+    int32_t lsize=0; rd=0;
+    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(value+0x18),&lsize,sizeof(lsize),&rd);
+    uintptr_t litems=0;
+    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(value+0x10),&litems,sizeof(litems),&rd);
+    sprintf_s(b,sizeof(b),"i32size=0x%X items+0x10=0x%llX\n",lsize,(unsigned long long)litems); emit(b);
+flush_out:
+    out[oat]=0;
+    HANDLE hf=CreateFileA("C:\\pg2\\.hook",GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
+    if(hf!=INVALID_HANDLE_VALUE){ DWORD w=0; WriteFile(hf,out,(DWORD)oat,&w,0); CloseHandle(hf); }
     return;
 #undef GA
 }
