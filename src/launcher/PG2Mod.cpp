@@ -7,10 +7,25 @@
 #include <cstring>
 #include <vector>
 
-static const char* HACKDLL = "pg2hack.dll";   // Part 2: internal cheat dll
+static const char* HACKDLL = "pg2sdk.dll";   // default internal dll (overridable via argv[2])
 
 static FILE* glog = 0;
 #define LLOG(...) do{ if(glog){fprintf(glog,__VA_ARGS__); fflush(glog);} }while(0)
+
+// enable SeDebugPrivilege so PROCESS_ALL_ACCESS actually grants VM_OPERATION/
+// VM_WRITE on another user/elevated process (required for VirtualAllocEx/WriteRemote).
+static bool EnableDebugPrivilege(){
+    HANDLE htok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &htok)) return false;
+    TOKEN_PRIVILEGES tp;
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!LookupPrivilegeValueA(NULL, "SeDebugPrivilege", &tp.Privileges[0].Luid)){ CloseHandle(htok); return false; }
+    AdjustTokenPrivileges(htok, FALSE, &tp, 0, NULL, NULL);
+    bool ok = (GetLastError() == ERROR_SUCCESS);
+    CloseHandle(htok);
+    return ok;
+}
 
 // ---- find process by exe name ----
 static DWORD FindProc(const char* name){
@@ -258,6 +273,7 @@ int main(int argc, char** argv){
     if (!pid){ printf("[!] el proceso no aparecio en 30s\n"); getchar(); return 1; }
     printf("[*] proceso Pixel Gun 2.exe pid=%u\n", pid);
 
+    EnableDebugPrivilege();   // needed so PROCESS_ALL_ACCESS grants VM_OPERATION
     HANDLE hp = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
     if (!hp){
         printf("[!] no pude abrir el proceso: %u (admin?)\n", GetLastError());
@@ -266,14 +282,15 @@ int main(int argc, char** argv){
     printf("[*] abierto. esperando que cargue el mundo (12s)...\n");
     Sleep(12000);   // let il2cpp/unity boot
 
-    // resolve pg2hack.dll next to THIS exe (survives any working dir / RunAs)
+    // resolve dll next to THIS exe (survives any working dir / RunAs); name from argv[2] or default
+    const char* wantDll = (argc >= 3) ? argv[2] : HACKDLL;
     char dllPath[MAX_PATH];
     {
         HMODULE me = GetModuleHandleA(NULL);
         GetModuleFileNameA(me, dllPath, MAX_PATH);
         char* slash = strrchr(dllPath, '\\');
         if (slash) *(slash+1) = 0; else strcpy(dllPath, ".\\");
-        strncat(dllPath, HACKDLL, sizeof(dllPath) - strlen(dllPath) - 1);
+        strncat(dllPath, wantDll, sizeof(dllPath) - strlen(dllPath) - 1);
     }
     printf("[*] dll: %s\n", dllPath);
 

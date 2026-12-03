@@ -36,5 +36,8 @@ adheres to semantic-ish versioning.
   correct API signatures plus LoadLibrary injection, the dumper loads and runs cleanly.
 - Documented preferred ImageBase (`0x180000000`) handling for `CodeRegistration` /
   `MetadataRegistration` RVA resolution.
-- Next step: collect the v2 typed SDK dump from a live session and assemble the
-  external ESP/aimbot structs.
+- Documented that on-process DLL injection is **blocked** (launcher returns a module
+  base but the injected `DllMain` never runs), verified with a minimal marker DLL and
+  across privilege/elevation configurations.
+- **Pivot to a fully external cheat**: no DLL in the game process; use external
+  scanning + static offsets for camera view-matrix and player-entity recovery.
