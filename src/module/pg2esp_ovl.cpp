@@ -157,6 +157,7 @@ static void calibrate_vp(float* out_vp){
     // The real camera is the one that projects the entities best.
     for(int pi=0; pi<g_nvpfull; pi++){
         float cent=0; int on=score_proj(g_vpfull[pi],g_ents,g_ne,&cent);
+        if(on<2) continue; // reject degenerate matrices that project <2 enemies onscreen
         float comp=(float)on*100.0f + (cent>0?cent:0.0f);
         if(comp>bestScore || (bestOn==0 && comp>0)){ bestOn=on; bestScore=comp; did=true; memcpy(out_vp,g_vpfull[pi],64); g_bestfov=-1; }
     }
@@ -246,11 +247,16 @@ static void draw_overlay(){
             float top=hy<fy?hy:fy, bot=hy<fy?fy:hy;
             float hei=bot-top, wdth=hei*0.5f;
             if(hei<2.0f) hei=20.0f;
-            int left=(int)(hx-wdth*0.5f), right=(int)(hx+wdth*0.5f);
-            int t=(int)top, b=(int)bot;
+            // hard-clamp the box to the screen so a degenerate projection can never
+            // drive a runaway pixel loop (left/t huge-negative -> hang/crash)
+            int left=(int)(hx-wdth*0.5f); if(left<0)left=0; if(left>=g_sw)left=g_sw-1;
+            int right=(int)(hx+wdth*0.5f); if(right>g_sw-1)right=g_sw-1; if(right<0)right=0;
+            int t=(int)top; if(t<0)t=0; if(t>=g_sh)t=g_sh-1;
+            int b=(int)bot; if(b>g_sh-1)b=g_sh-1; if(b<0)b=0;
+            if(right<left)right=left; if(b<t)b=t;
             drawn++;
-            for(int yy=t;yy<=b && yy<g_sh;yy++){ if(yy<0)continue; for(int xx=left;xx<=right && xx<g_sw;xx++){ if(xx<0)continue;
-                BYTE* px=(BYTE*)g_bits+((size_t)yy*g_sw+xx)*4;
+            for(int yy=t;yy<=b;yy++){ BYTE* row=(BYTE*)g_bits+(size_t)yy*g_sw*4; for(int xx=left;xx<=right;xx++){
+                BYTE* px=row+(size_t)xx*4;
                 if(yy==t||yy==b||xx==left||xx==right){ px[0]=0;px[1]=0;px[2]=255;px[3]=255; }
                 else { px[2]=255; px[3]=60; }  // faint fill
             }}
