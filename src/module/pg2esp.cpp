@@ -1,6 +1,6 @@
-// pg2esp.cpp - combine camera (view-matrix scan) + entity positions from behaviour scan.
-// Marks the local player (position closest to camera) vs enemies. Read-only, no calls.
-// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll /link user32.lib
+// pg2esp.cpp - project enemy world positions to screen using the camera view-projection
+// matrix. Outputs (screenX, screenY, onscreen, dist) so we can draw the ESP overlay.
+// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -28,8 +28,8 @@ static bool like_list(uintptr_t obj){
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 static bool finitea(float f){ return f==f && f>-1e9f&&f<1e9f; }
 
-// find camera position via view-projection walk
-static bool find_cam(float out[3]){
+// find the camera view-projection matrix (16 floats) that moves with the camera.
+static bool find_cam(float out[3], float vp[16]){
     MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0;
     while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
         uintptr_t ok=(uintptr_t)mbi.BaseAddress; DWORD prot=mbi.Protect&0xFF;
@@ -45,13 +45,29 @@ static bool find_cam(float out[3]){
                             float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
                             float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
                             if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
-                                if(m[13]>0&&m[13]<20){ out[0]=m[12];out[1]=m[13];out[2]=m[14]; return true; }
+                                if(m[13]>0&&m[13]<20){ memcpy(vp,m,64); out[0]=m[12];out[1]=m[13];out[2]=m[14]; return true; }
                             } } } }
             }
         }
         if(!mbi.RegionSize) break; base=ok+mbi.RegionSize; if(base>0x7FFFFFFF00000000ULL)break;
     }
     return false;
+}
+
+static void project(const float vp[16], float x,float y,float z, int sw,int sh, float&sx,float&sy,int&onscreen){
+    // clip = vp * (x,y,z,1)
+    float cx=vp[0]*x+vp[4]*y+vp[8]*z+vp[12];
+    float cy=vp[1]*x+vp[5]*y+vp[9]*z+vp[13];
+    float cz=vp[2]*x+vp[6]*y+vp[10]*z+vp[14];
+    float cw=vp[3]*x+vp[7]*y+vp[11]*z+vp[15];
+    onscreen=0;
+    if(cw<0.01f||cw!=cw){ sx=-1;sy=-1; return; }
+    float nx=cx/cw, ny=cy/cw;
+    // NDC -> screen (DirectX style)
+    sx=(1.0f+nx)*0.5f*(float)sw;
+    sy=(1.0f-ny)*0.5f*(float)sh;
+    if(sx<0||sx>sw||sy<0||sy>sh) return;
+    onscreen=1;
 }
 
 static DWORD WINAPI EspThread(LPVOID){
@@ -89,9 +105,15 @@ static DWORD WINAPI EspThread(LPVOID){
     }
     if(!sim){ stg("no runner\n"); return 1; }
 
-    // camera
-    float cam[3]={0,0,0}; bool hc=find_cam(cam);
+    float cam[3]={0,0,0}, vp[16];
+    bool hc=find_cam(cam, vp);
     sprintf_s(b,sizeof(b),"cam=%s (%.2f,%.2f,%.2f)\n",hc?"yes":"no",cam[0],cam[1],cam[2]); stg(b);
+    int sw=GetSystemMetrics(SM_CXSCREEN), sh=GetSystemMetrics(SM_CYSCREEN);
+    sprintf_s(b,sizeof(b),"screen %dx%d\n",sw,sh); stg(b);
+    if(!hc){ stg("no cam\n"); return 1; }
+    // print the projection for sanity
+    sprintf_s(b,sizeof(b),"vp: %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f\n",
+        vp[0],vp[1],vp[2],vp[3],vp[4],vp[5],vp[6],vp[7],vp[8],vp[9],vp[10],vp[11],vp[12],vp[13],vp[14],vp[15]); stg(b);
 
     uintptr_t ml=0; read8(sim+0x168,&ml,8);
     uintptr_t mArr=0; int32_t mCount=0;
@@ -99,7 +121,7 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"metaLookup count=%d\n",mCount); stg(b);
     if(mCount>32768) mCount=32768;
 
-    struct E { int id; float x,y,z,w; int seen; };
+    struct E { int id; float x,y,z,w; };
     E ents[256]; int ne=0;
     for(int i=0;i<mCount && ne<256;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
@@ -133,30 +155,28 @@ static DWORD WINAPI EspThread(LPVOID){
             }
         }
         if(bestScore>=102){
-            // reject placeholder repeats: exact-ish (N,5,N) fixed values duplicated by many
-            bool plat=false;
-            if(fabsf(best[1]-5.0f)<0.01f && fabsf(best[0]-best[2])<0.01f) plat=true;
-            if(plat) continue;
-            // dedupe: skip if another entry is within 0.5m (same avatar, 2 ids)
+            if(fabsf(best[1]-5.0f)<0.01f && fabsf(best[0]-best[2])<0.01f) continue;
             bool dup=false;
-            for(int k=0;k<ne;k++){
-                float dx=ents[k].x-best[0],dy=ents[k].y-best[1],dz=ents[k].z-best[2];
-                if(dx*dx+dy*dy+dz*dz<0.25f){ dup=true; break; }
-            }
+            for(int k=0;k<ne;k++){ float dx=ents[k].x-best[0],dy=ents[k].y-best[1],dz=ents[k].z-best[2]; if(dx*dx+dy*dy+dz*dz<0.25f){dup=true;break;} }
             if(dup) continue;
-            ents[ne].id=(int)key; ents[ne].x=best[0]; ents[ne].y=best[1]; ents[ne].z=best[2]; ents[ne].seen=0;
-            if(hc){ float dx=best[0]-cam[0],dy=best[1]-cam[1],dz=best[2]-cam[2]; ents[ne].w=sqrtf(dx*dx+dy*dy+dz*dz); } else ents[ne].w=-1;
+            ents[ne].id=(int)key; ents[ne].x=best[0]; ents[ne].y=best[1]; ents[ne].z=best[2];
+            { float dx=best[0]-cam[0],dy=best[1]-cam[1],dz=best[2]-cam[2]; ents[ne].w=sqrtf(dx*dx+dy*dy+dz*dz); }
             ne++;
         }
     }
     sprintf_s(b,sizeof(b),"entities=%d\n",ne); stg(b);
-    // find local = min distance to camera
+    // local = min dist
     int local=-1; float bestD=1e18f;
-    for(int i=0;i<ne;i++){ if(ents[i].w>=0 && ents[i].w<bestD){ bestD=ents[i].w; local=i; } }
+    for(int i=0;i<ne;i++){ if(ents[i].w<bestD){ bestD=ents[i].w; local=i; } }
     for(int i=0;i<ne;i++){
-        const char*tag=(i==local)?" <LOCAL>":(ents[i].w<0?"":"");
-        if(!hc) tag="";
-        sprintf_s(b,sizeof(b),"  id=%d dist=%.1f pos=(%.1f,%.1f,%.1f)%s\n",ents[i].id,ents[i].w,ents[i].x,ents[i].y,ents[i].z,tag); stg(b);
+        if(i==local) continue; // skip self
+        float sx,sy; int on;
+        project(vp,ents[i].x,ents[i].y,ents[i].z,sw,sh,sx,sy,on);
+        // also project feet (y-1.7)
+        float fx,fy; int fon;
+        project(vp,ents[i].x,ents[i].y-1.7f,ents[i].z,sw,sh,fx,fy,fon);
+        sprintf_s(b,sizeof(b),"EN id=%d dist=%.1f world=(%.1f,%.1f,%.1f) -> on=%d px=(%.0f,%.0f) feet=(%.0f,%.0f)\n",
+            ents[i].id,ents[i].w,ents[i].x,ents[i].y,ents[i].z,on,sx,sy,fx,fy); stg(b);
     }
     stg("done\n");
     return 0;
