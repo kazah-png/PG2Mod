@@ -81,10 +81,33 @@ static DWORD WINAPI StaticThread(LPVOID){
     int32_t sz=0; uintptr_t items=0;
     read8(instVal+0x18,&sz,4); read8(instVal+0x10,&items,8);
     sprintf_s(b,sizeof(b),"List size=%d items=0x%llX\n",sz,(unsigned long long)items); stg(b);
-    for(int i=0;i<sz&&i<8;i++){
-        uintptr_t r=0;
-        if(read8(items+0x20+i*8,&r,8))
-            { sprintf_s(b,sizeof(b),"  runner[%d]=0x%llX\n",i,(unsigned long long)r); stg(b); }
+    uintptr_t runner=0;
+    if(read8(items+0x20,&runner,8)){ sprintf_s(b,sizeof(b),"  runner=0x%llX\n",(unsigned long long)runner); stg(b); }
+    if(!runner){ stg("no runner\n"); return 1; }
+
+    // runner._simulation at +0x58
+    uintptr_t sim=0; read8(runner+0x58,&sim,8);
+    sprintf_s(b,sizeof(b),"runner._simulation(+0x58)=0x%llX\n",(unsigned long long)sim); stg(b);
+    if(!sim) return 1;
+
+    // scan Simulation pointer fields for List-shaped objects (the network-object list)
+    for(int i=0;i<48;i++){
+        uintptr_t p=0;
+        if(!read8(sim+i*8,&p,8)) continue;
+        if(p<0x10000 || (p&7)) continue;
+        if(like_list(p)){
+            int32_t osz=0; uintptr_t oits=0;
+            read8(p+0x18,&osz,4); read8(p+0x10,&oits,8);
+            sprintf_s(b,sizeof(b),"NETLIST? sim+0x%02X list=0x%llX size=%d items=0x%llX\n",i*8,(unsigned long long)p,osz,(unsigned long long)oits); stg(b);
+            // dump a few object pointers and their first bytes
+            for(int j=0;j<osz&&j<6;j++){
+                uintptr_t o=0;
+                if(read8(oits+0x20+j*8,&o,8) && o>0x10000){
+                    uint64_t hdr[4]={0}; read8(o,hdr,32);
+                    sprintf_s(b,sizeof(b),"    obj[%d]=0x%llX hdr=[0x%llX,0x%llX,0x%llX,0x%llX]\n",j,(unsigned long long)o,(unsigned long long)hdr[0],(unsigned long long)hdr[1],(unsigned long long)hdr[2],(unsigned long long)hdr[3]); stg(b);
+                }
+            }
+        }
     }
     stg("done\n");
     return 0;
