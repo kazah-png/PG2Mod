@@ -1,9 +1,9 @@
-// pg2esp.cpp - dump the player's NetworkObject Instance + NetworkedBehaviours.
-// Confirmed: player meta (stride24 value@+16), snapshot@meta+0x20, header raw flags=0x20
-// (no main TRSP), so the position lives in a behaviour (NetworkTransform._renderPosition
-// @+0xB4). Try NetworkObjectMeta.Instance @+0xF0 -> NetworkObject -> NetworkedBehaviours
-// @+0x70 (NetworkBehaviour[] -> elements at +0x20). Dump each behaviour's floats to find pos.
-// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
+// pg2esp.cpp - scan ALL metas with TRSP flag, read position from raw header.
+// Player objects carry no main-TRSP (flags 0x20); their body/avatar objects do
+// (flags |= 8). Iterate the whole _metaLookup, snapshot@meta+0x20, raw header,
+// flags@raw+24; if flags&8 -> NetworkTRSPData follows 20-word header => pos@raw+88.
+// Mark ids that match players. Read-only, no runtime calls.
+// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll /link user32.lib
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -28,7 +28,8 @@ static bool like_list(uintptr_t obj){
     if(read8(obj+0x18,&sz,4) && read8(obj+0x10,&its,8)) return sz>=0&&sz<65536&&its>0x10000&&!(its&7);
     return false;
 }
-static bool live(float f){ return f==f && f>-2e4f && f<2e4f; }
+static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
+static bool sane(float*f){ return live(f[0])&&live(f[1])&&live(f[2]); }
 
 static DWORD WINAPI EspThread(LPVOID){
     clr();
@@ -77,6 +78,7 @@ static DWORD WINAPI EspThread(LPVOID){
     uintptr_t pld=0; read8(sim+0x170,&pld,8);
     uintptr_t pArr=0; int32_t pCount=0;
     read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
+    // local player is the one with input authority (ref==something) - just mark all alive player ids
     int playerIds[16]={0}; int np=0;
     for(int i=0;i<pCount && i<16;i++){
         int hash=0,next=0,key=0,val=0;
@@ -91,10 +93,10 @@ static DWORD WINAPI EspThread(LPVOID){
     uintptr_t mArr=0; int32_t mCount=0;
     read8(ml+0x18,&mArr,8); read8(ml+0x20,&mCount,4);
     sprintf_s(b,sizeof(b),"metaLookup count=%d\n",mCount); stg(b);
-    if(mCount>8192) mCount=8192;
+    if(mCount>32768) mCount=32768;
 
-    int reported=0;
-    for(int i=0;i<mCount && reported<64;i++){
+    int trsp=0, reported=0;
+    for(int i=0;i<mCount;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
         uintptr_t e=mArr+0x20+(uintptr_t)i*24;
         read8(e,&hash,4);
@@ -103,67 +105,24 @@ static DWORD WINAPI EspThread(LPVOID){
         if(nxt==-1) continue;
         read8(e+8,&key,8); read8(e+16,&meta,8);
         if(meta<0x10000||(meta&7)) continue;
-        bool isP=false;
-        for(int pi=0;pi<np;pi++){ if(playerIds[pi]==(int)key){ isP=true; break; } }
-        if(!isP) continue;   // only players
-
-        uintptr_t instance=0; read8(meta+0xF0,&instance,8);
         uintptr_t snap=0; read8(meta+0x20,&snap,8);
         uintptr_t rawp=0; if(snap>=0x10000) read8(snap+0x28,&rawp,8);
-        sprintf_s(b,sizeof(b),"== PLAYER id=%lld meta=0x%llX instance=0x%llX snap=0x%llX raw=0x%llX ==\n",
-            (long long)key,(unsigned long long)meta,(unsigned long long)instance,(unsigned long long)snap,(unsigned long long)rawp); stg(b);
-
-        if(instance<0x10000){ stg("  no instance\n"); continue; }
-        // dump instance header words
-        uintptr_t nobj = instance;
-        // NetworkObject fields: Ptr+0x20, _runner+0x30, Meta+0x38, NestedObjects+0x68, NetworkedBehaviours+0x70
-        uintptr_t bArray=0; read8(nobj+0x70,&bArray,8);
-        int bhCount=0;
-        read8(bArray+0x18,&bhCount,4); // array length? (System.Array length at +0x18)
-        unsigned char bld[0x20]={0};
-        if(bArray>=0x10000) read8(bArray,&bld,0x20);
-        uintptr_t bData = bArray? bArray+0x20 : 0;
-        sprintf_s(b,sizeof(b),"  behaviours array=0x%llX len=%d data=0x%llX\n",(unsigned long long)bArray,bhCount,(unsigned long long)bData); stg(b);
-        if(bData<0x10000) { stg("  no behaviour data\n"); continue; }
-        if(bhCount>64) bhCount=64;
-        // also scan instance for position floats broadly
-        unsigned char idump[0x200]={0}; read8(nobj,idump,0x200);
-        stg("  instance position-triple candidates: ");
-        int pc=0;
-        for(int o=0;o+12<0x200 && pc<6;o+=4){
-            float f[3]; memcpy(f,idump+o,12);
-            if(live(f[0])&&live(f[1])&&live(f[2])){
-                float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
-                if(d2>1.0f && d2<1e8f){ char tmp[80]; sprintf_s(tmp,sizeof(tmp),"@%03X(%.1f,%.1f,%.1f) ",o,f[0],f[1],f[2]); stg(tmp); pc++; }
-            }
-        }
-        stg("\n");
-        // behaviours: each element is a pointer to NetworkBehaviour; scan each for floats
-        for(int bi=0; bi<bhCount; bi++){
-            uintptr_t bev=0; read8(bData+(uintptr_t)bi*8,&bev,8);
-            if(bev<0x10000||(bev&7)) continue;
-            unsigned char bd[0x240]={0}; read8(bev,bd,0x240);
-            // NetworkTransform._renderPosition @+0xB4 ; also scan floats generally
-            float rp[3]={0,0,0}; memcpy(rp,&((const unsigned char*)bd)[0xB4],12);
-            bool rpok = live(rp[0])&&live(rp[1])&&live(rp[2]);
-            // vtable ptr
-            uintptr_t vt=0; memcpy(&vt,bd,8);
-            sprintf_s(b,sizeof(b),"  behaviour[%d] vt=0x%llX rp@B4=(%.1f,%.1f,%.1f)%s\n",
-                bi,(unsigned long long)vt,rp[0],rp[1],rp[2],rpok?" <POS?":"");
-            // for safety append any plausible world triple found in the behaviour
-            int added=0;
-            for(int o=0;o+12<0x240 && added<4;o+=4){
-                float f[3]; memcpy(f,bd+o,12);
-                if(live(f[0])&&live(f[1])&&live(f[2])){
-                    float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
-                    if(d2>1.0f && d2<1e8f && f[1]>-100&&f[1]<300){ char tmp[128]; sprintf_s(tmp,sizeof(tmp),"   f@%03X=(%.1f,%.1f,%.1f)\n",o,f[0],f[1],f[2]); stg(tmp); added++; }
-                }
-            }
-        }
-        stg("\n");
-        reported++;
+        if(rawp<0x10000) continue;
+        int flags=0; read8(rawp+24,&flags,4);
+        if(!(flags&8)) continue;   // only TRSP objects
+        trsp++;
+        float pos[3]={0,0,0};
+        memcpy(pos,&((const unsigned char*)rawp)[88],12);
+        float posb[3]={0,0,0}; memcpy(posb,&((const unsigned char*)rawp)[80],12);
+        bool isP=false;
+        for(int pi=0;pi<np;pi++) if(playerIds[pi]==(int)key) isP=true;
+        // pick whichever is sane
+        const char*tag=isP?"<PLAYER>":"";
+        sprintf_s(b,sizeof(b),"TRSP id=%d %s flags=%X p88=(%.1f,%.1f,%.1f) p80=(%.1f,%.1f,%.1f)\n",
+            (int)key,tag,flags,pos[0],pos[1],pos[2],posb[0],posb[1],posb[2]); stg(b);
+        if(++reported>160) break;
     }
-    sprintf_s(b,sizeof(b),"done reported=%d\n",reported); stg(b);
+    sprintf_s(b,sizeof(b),"done trsp=%d reported=%d\n",trsp,reported); stg(b);
     return 0;
 }
 
