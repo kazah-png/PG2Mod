@@ -45,7 +45,8 @@ static bool find_cam(float out[3], float vp[16]){
                             float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
                             float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
                             if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
-                                if(m[13]>0&&m[13]<20){ memcpy(vp,m,64); out[0]=m[12];out[1]=m[13];out[2]=m[14]; return true; }
+                                // require perspective (clip-w row has m[11]<0) to get view-projection
+                                if(m[11]< -0.1f && m[15]==0.0f && m[13]>0&&m[13]<20){ memcpy(vp,m,64); out[0]=m[12];out[1]=m[13];out[2]=m[14]; return true; }
                             } } } }
             }
         }
