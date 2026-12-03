@@ -1,8 +1,9 @@
-// pg2esp_ovl.cpp - ESP overlay for Pixel Gun 2. Injected once; creates its own always-
-// on-top layered GDI window (does NOT touch the game D3D, no render crash). Reads camera
-// view + avatar positions from the Fusion sim (same backbone as pg2esp36), projects them
-// world->screen with calibrated view+FOV, draws boxes + distance. END exits.
-// MSVC: cl /O2 /MT /EHsc /LD pg2esp_ovl.cpp /Fe:pg2esp_ovl.dll /link user32.lib gdi32.lib
+// pg2esp_ovl.cpp - ESP overlay for Pixel Gun 2 (per-pixel alpha layered window).
+// Injected once; creates its own always-on-top layered GDI window that does NOT touch the
+// game's D3D. Each frame: read camera view + avatar positions from the Fusion sim,
+// project world->screen with calibrated view+FOV, draw ESP boxes + distance. The overlay
+// is a separate HWND with per-pixel alpha (UpdateLayeredWindow), the standard reliable
+// technique. END or ESC exits. MSVC: cl /O2 /MT /EHsc /LD ... /link user32.lib gdi32.lib
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -39,7 +40,6 @@ static void mul4(const float a[16],const float b[16],float o[16]){
     for(int r=0;r<4;r++) for(int c=0;c<4;c++){ float s=0; for(int k=0;k<4;k++) s+=a[r*4+k]*b[k*4+c]; o[r*4+c]=s; }
 }
 
-// camera view: orthonormal pose, m15==1, player camera height
 static void scan_view(){
     MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0; int found=0;
     while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
@@ -120,34 +120,33 @@ static int proj_p(const float vp[16], float x,float y,float z,float&sx,float&sy)
 }
 
 static HWND g_ovl=NULL;
-static HDC g_memdc=NULL; static HBITMAP g_membmp=NULL; static void* g_bits=NULL;
-static int g_w=1920, g_h=1080;
-static void paint_frame(HDC dc);
+static HDC g_memdc=NULL; static HBITMAP g_membmp=NULL; static BITMAPINFO g_bi; static void* g_bits=NULL;
+
 static LRESULT CALLBACK ovl_wnd(HWND h,UINT m,WPARAM w,LPARAM l){
-    if(m==WM_PAINT){ PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps); paint_frame(dc); EndPaint(h,&ps); return 0; }
     if(m==WM_ERASEBKGND) return 1;
+    if(m==WM_DESTROY){ g_ovl=NULL; return 0; }
     return DefWindowProcW(h,m,w,l);
 }
 
-static void draw_overlay(){ if(g_ovl) InvalidateRect(g_ovl,NULL,FALSE); }
-
-static void paint_frame(HDC dc){
+static void draw_overlay(){
     if(!g_ovl) return;
-    int w=g_w,h=g_h;
-    HDC sdc=GetDC(g_ovl);
+    int w=g_sw,h=g_sh;
+    HDC sdc=GetDC(NULL);                       // screen DC
     if(!g_memdc) g_memdc=CreateCompatibleDC(sdc);
-    BITMAPINFO bi={0}; bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth=w; bi.bmiHeader.biHeight=-h;
-    bi.bmiHeader.biPlanes=1; bi.bmiHeader.biBitCount=24; bi.bmiHeader.biCompression=BI_RGB;
-    if(g_membmp) DeleteObject(g_membmp);
-    g_membmp=CreateDIBSection(g_memdc,&bi,DIB_RGB_COLORS,&g_bits,NULL,0);
-    HGDIOBJ old=(HGDIOBJ)SelectObject(g_memdc,g_membmp);
-    // clear to color-key (black = transparent)
-    memset(g_bits,0,(size_t)w*h*3);
-    // DEBUG: big solid red square in the centre to prove the overlay renders & is on top
-    RECT dbgl={(int)(w*0.5f)-250,(int)(h*0.5f)-150,(int)(w*0.5f)+250,(int)(h*0.5f)+150};
-    HBRUSH dbr=CreateSolidBrush(RGB(255,0,0)); FillRect(g_memdc,&dbgl,dbr); DeleteObject(dbr);
-    { char dbgs[64]; sprintf(dbgs,"OVL-DEBUG view=%d ents=%d fov=%.0f",(int)g_hasview,(int)g_ne,g_fov);
-      SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(0,255,255)); RECT dr={(int)(w*0.5f)-250,(int)(h*0.5f)+160,(int)(w*0.5f)+250,(int)(h*0.5f)+200}; DrawTextA(g_memdc,dbgs,-1,&dr,DT_CENTER|DT_NOCLIP); }
+    if(!g_bits){
+        memset(&g_bi,0,sizeof(g_bi));
+        g_bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER); g_bi.bmiHeader.biWidth=w; g_bi.bmiHeader.biHeight=-h;
+        g_bi.bmiHeader.biPlanes=1; g_bi.bmiHeader.biBitCount=32; g_bi.bmiHeader.biCompression=BI_RGB;
+        g_membmp=CreateDIBSection(g_memdc,&g_bi,DIB_RGB_COLORS,&g_bits,NULL,0);
+        SelectObject(g_memdc,g_membmp);
+    }
+    // clear all pixels to transparent (ARGB 0)
+    memset(g_bits,0,(size_t)w*h*4);
+
+    // DEBUG center square (unconditional) - proves render
+    { for(int yy=(h/2-150); yy<(h/2+150); yy++){ for(int xx=(w/2-250); xx<(w/2+250); xx++){
+         if(xx<0||yy<0||xx>=w||yy>=h) continue; BYTE* p=(BYTE*)g_bits+((size_t)yy*w+xx)*4; p[0]=0;p[1]=0;p[2]=255;p[3]=255; } } }
+
     if(g_hasview){
         float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
         float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
@@ -160,54 +159,23 @@ static void paint_frame(HDC dc){
             if(!proj_p(vp,g_ents[i].x,g_ents[i].y-1.8f,g_ents[i].z,fx,fy)) continue;
             float top=hy<fy?hy:fy, bot=hy<fy?fy:hy;
             float hei=bot-top, wdth=hei*0.5f;
-            float left=hx-wdth*0.5f, right=hx+wdth*0.5f;
-            if(left>(float)g_sw-2||right<2||top>(float)g_sh-2||bot<2) continue;
-            HBRUSH red=CreateSolidBrush(RGB(255,40,40));
-            RECT br={(int)left,(int)top,(int)right,(int)bot};
-            FrameRect(g_memdc,&br,red);
-            if(g_ents[i].w>=0){ char t[32]; sprintf(t,"%.0fm",g_ents[i].w); SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(255,255,0)); RECT tr={(int)left,(int)bot,(int)right,(int)bot+18}; DrawTextA(g_memdc,t,-1,&tr,DT_CENTER|DT_NOCLIP); }
-            DeleteObject(red);
+            int left=(int)(hx-wdth*0.5f), right=(int)(hx+wdth*0.5f);
+            int t=(int)top, b=(int)bot;
+            // draw filled translucent box via direct pixel writes (red outline)
+            for(int yy=t;yy<=b;yy++){ for(int xx=left;xx<=right;xx++){
+                if(xx<0||xx>=w||yy<0||yy>=h) continue;
+                BYTE* px=(BYTE*)g_bits+((size_t)yy*w+xx)*4;
+                // outline pixels
+                if(yy==t||yy==b||xx==left||xx==right){ px[0]=0;px[1]=0;px[2]=255;px[3]=255; }
+            }}
         }
     }
-    // HUD: always show detection status (proves overlay renders)
-    { char hud[64]; sprintf(hud,"PG2 ESP: view=%d ents=%d",(int)g_hasview,(int)g_ne);
-      SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(0,255,0)); RECT hr={20,20,600,50}; DrawTextA(g_memdc,hud,-1,&hr,DT_NOCLIP); }
-    // blit out to the caller's DC (the layered window paint DC)
-    BitBlt(dc,0,0,w,h,g_memdc,0,0,SRCCOPY);
-    ReleaseDC(g_ovl,sdc);
-    SelectObject(g_memdc,old);
-}
-
-static DWORD WINAPI OvlThread(LPVOID){
-    // window
-    WNDCLASSEXW wc={0}; wc.cbSize=sizeof(WNDCLASSEXW); wc.lpfnWndProc=ovl_wnd;
-    wc.hInstance=GetModuleHandle(NULL); wc.lpszClassName=L"PG2EspOvl";
-    RegisterClassExW(&wc);
-    g_ovl=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,L"PG2EspOvl",L"PG2 ESP",
-        WS_POPUP,0,0,g_sw,g_sh,NULL,NULL,GetModuleHandle(NULL),NULL);
-    if(g_ovl){
-        SetLayeredWindowAttributes(g_ovl,RGB(0,0,0),255,LWA_COLORKEY); // black = transparent
-        SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        g_w=g_sw; g_h=g_sh;
-        ShowWindow(g_ovl,SW_SHOW); stg("overlay ok\n");
-    }
-    DWORD lastLog=GetTickCount();
-    while(g_run){
-        // message pump so the layered window actually displays
-        MSG msg;
-        while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
-        scan_view();
-        refresh_entities();
-        if(g_ovl){ SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE); } // keep on top
-        if(g_hasview && g_ne>0 && g_ovl) draw_overlay();
-        DWORD now=GetTickCount();
-        if(now-lastLog>3000){ char t[80]; sprintf(t,"tick view=%d ents=%d ovl=%d\n",(int)g_hasview,(int)g_ne,(g_ovl!=NULL)); stg(t); lastLog=now; }
-        if(g_ovl&&(GetAsyncKeyState(VK_END)&0x8000)) break;
-        Sleep(20);
-    }
-    if(g_ovl) DestroyWindow(g_ovl);
-    stg("overlay stopped\n");
-    return 0;
+    POINT pt={0,0}; SIZE sz={w,h}; POINT src={0,0};
+    BLENDFUNCTION bf={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    HDC wdc=GetDC(g_ovl);
+    UpdateLayeredWindow(g_ovl,wdc,&pt,&sz,g_memdc,&src,0,&bf,ULW_ALPHA);
+    ReleaseDC(g_ovl,wdc);
+    ReleaseDC(NULL,sdc);
 }
 
 static uintptr_t find_runner_sim(void){
@@ -236,17 +204,45 @@ static uintptr_t find_runner_sim(void){
         if(nr){
             uintptr_t instVal=0;
             for(int ofs=0; ofs<0x300; ofs+=8){ uintptr_t Q=0; if(!rd((uintptr_t)nr+ofs,&Q,8))continue; if(Q<0x10000||(Q&7))continue; uintptr_t v=0; if(rd(Q+0x20,&v,8)){ if(like_list(v)){ instVal=v; break; } } }
-            if(instVal){ int32_t sz=0; uintptr_t items=0; rd(instVal+0x18,&sz,4); rd(instVal+0x10,&items,8); uintptr_t r=0; if(sz>0)rd(items+0x20,&r,8); uintptr_t sm=0; if(r)rd(r+0x58,&sm,8); if(sm>=0x10000){ sim=sm; } }
+            if(instVal){ int32_t sz=0; uintptr_t items=0; rd(instVal+0x18,&sz,4); rd(instVal+0x10,&items,8); uintptr_t r=0; if(sz>0)rd(items+0x20,&r,8); uintptr_t sm=0; if(r)rd(r+0x58,&sm,8); if(sm>=0x10000) sim=sm; }
         }
         if(!sim) Sleep(250);
     }
     return sim;
 }
 
+static DWORD WINAPI OvlThread(LPVOID){
+    WNDCLASSEXW wc={0}; wc.cbSize=sizeof(WNDCLASSEXW); wc.lpfnWndProc=ovl_wnd;
+    wc.hInstance=GetModuleHandle(NULL); wc.lpszClassName=L"PG2EspOvl";
+    RegisterClassExW(&wc);
+    g_ovl=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT,
+        L"PG2EspOvl",L"PG2 ESP",WS_POPUP,0,0,g_sw,g_sh,GetDesktopWindow(),NULL,GetModuleHandle(NULL),NULL);
+    if(g_ovl){
+        SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        ShowWindow(g_ovl,SW_SHOW); stg("overlay ok\n");
+    }
+    DWORD lastLog=GetTickCount();
+    while(g_run){
+        MSG msg;
+        while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
+        SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        scan_view();
+        refresh_entities();
+        if(g_ovl) draw_overlay();
+        DWORD now=GetTickCount();
+        if(now-lastLog>3000){ char t[80]; sprintf(t,"tick view=%d ents=%d ovl=%d\n",(int)g_hasview,(int)g_ne,(g_ovl!=NULL)); stg(t); lastLog=now; }
+        if((GetAsyncKeyState(VK_END)&0x8000)||(GetAsyncKeyState(VK_ESCAPE)&0x8000)) break;
+        Sleep(20);
+    }
+    if(g_ovl) DestroyWindow(g_ovl);
+    stg("overlay stopped\n");
+    return 0;
+}
+
 static DWORD WINAPI SetupThread(LPVOID){
     g_sw=GetSystemMetrics(SM_CXSCREEN); g_sh=GetSystemMetrics(SM_CYSCREEN);
     g_sim=find_runner_sim();
-    if(!g_sim){ stg("no runner/sim; overlay keeps trying in place\n"); }
+    if(!g_sim){ stg("no runner/sim\n"); }
     else { char b[80]; sprintf(b,"sim=0x%llX screen=%d x %d\n",(unsigned long long)g_sim,g_sw,g_sh); stg(b); }
     CreateThread(nullptr,0,OvlThread,nullptr,0,nullptr);
     return 0;
