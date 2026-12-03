@@ -240,3 +240,18 @@ but **not the driver build toolset** `WindowsKernelModeDriver10.0` (no
 `Windows Kits/10/build`), so the `.sys` cannot be rebuilt yet (MSB8020). Next step:
 install the WDK driver build toolset, rebuild the driver, wire the user-side
 injector to issue the `create_thread` command, then the (risky) live test.
+
+## 15. Build tooling wall (drivers)
+
+The WDK (10.0.22621) was installed, but the `WindowsKernelModeDriver10.0`
+platform toolset that `orelia-ioctl.vcxproj` requires does **not** integrate with
+the standalone VS Build Tools MSBuild (winget WDK install does not wire the toolset
+into `D:\BuildTools`). Overriding to `v143` compiles the sources but cannot produce
+a validated kernel-mode image (`ConfigurationType=Driver` depends on the WDK
+toolset).
+
+**Decision (safety):** do **not** hand-link + map an unvalidated kernel driver.
+That would carry an unacceptable bugcheck (BSOD) risk against the operator's
+explicit safety requirement. Option 1 stays implemented-but-unbuilt until a clean
+kernel toolchain is available; work moves back to the zero-risk user-mode/OBS path
+or awaits an explicit, informed go-ahead to force the kernel build.
