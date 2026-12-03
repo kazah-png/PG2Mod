@@ -146,3 +146,26 @@ v39 offset data), with no DLL inside the game.
   surface is client-side information (ESP) and aim assistance — not damage or economy
   hacks.
 - Everything here is build-specific; regenerate after a game update.
+
+## 10. Pinned v39 offset data (offset probe)
+
+Compiled the il2cpp v39 core header with MSVC (`__attribute__` shim) and ran an
+`offsetof` probe. Confirmed offsets (this build):
+
+| symbol | offset |
+|--------|--------|
+| `Il2CppClass` size | 0x338 |
+| `Il2CppClass.name` | 0x10 |
+| `Il2CppClass.namespaze` | 0x18 |
+| `Il2CppClass.fields` | 0x80 |
+| `Il2CppClass.static_fields` | 0xB8 |
+| `Il2CppImage` size | 0x48 |
+| `Il2CppImage.assembly` | 0x10 |
+| `Il2CppImage.typeCount` | 0x18 |
+| `Il2CppImage.nameToClassHashTable` | 0x30 |
+| `Il2CppAssembly.image` | 0x0 |
+| `Il2CppDomain` (metadata view) | 0x30 |
+
+Note: the metadata-visible `Il2CppDomain` stops at ~0x30; the **runtime** domain is
+larger and holds the app `assemblies`/`assembly_count`, which the external walk still
+needs to resolve. That is the current open sub-task.
