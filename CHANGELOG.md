@@ -1,43 +1,49 @@
 # Changelog
 
 All notable changes to this project are documented here.
-The format is based on [Keep a Changelog](https://keepachangelog.com/) and this project
-adheres to semantic-ish versioning.
+The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [0.1.0] — 2026-12-03
 
 ### Added
+- External launcher: `PG2Mod.cpp` — locates/launches the game and loads an internal
+  module (with `LoadLibrary` injection, `SeDebugPrivilege` handling, per-invocation
+  module name).
+- IL2CPP analysis modules:
+  - `pg2hack` — class walker (class/field offsets), walked 243 assemblies /
+    5079 classes.
+  - `pg2sdk` — typed SDK dump (field type + offset + class size).
+  - `pg2sdk_reflect` — reflective-load entry (Win32 I/O only, no CRT).
+  - `pg2dbg` — step-traced diagnostic dumper.
+  - `pg2mark` — minimal DllMain marker for injection tests.
+- External read-only tools:
+  - `pg2read` — verifies `ReadProcessMemory` access.
+  - `pg2scan` — runtime structure scanner (projection/view matrices).
+  - `pg2meta` — `CodeRegistration` / codegen probe (recovered `0x189A70C70` /
+    `0x18B859880`).
+  - `pg2live` — two-pass scanner for the live camera view matrix.
+  - `pg2move` — read-only movement diff.
+  - `pg2probe` — object-walk probe.
+  - `pg2walk` — external object walk (domain → assemblies → images).
+  - `pebytes` — PE byte reader at an RVA.
+- `offsetprobe` — `offsetof` probe against the v39 core header.
+- `scripts/ghidra/il2cpp_find.py` — headless helper for API-address recovery.
 - Project scaffolding: `README`, `LICENSE` (MIT), `DISCLAIMER`, `CONTRIBUTING`,
   `SECURITY`, code of conduct, issue/PR templates.
-- Source tools:
-  - `PG2Mod.cpp` — external launcher that locates/launches the game and loads the
-    internal module via `LoadLibrary` injection.
-  - `pg2hack.cpp` — internal module; IL2CPP runtime resolver + class walker. With the
-    game running it dumps 243 assemblies / 5079 classes with field offsets to
-    `C:\pg2\.dlog`.
-  - `pg2sdk.cpp` — internal module (v2 SDK dumper); walks every non-engine class and
-    records field **type**, field offset, and **class instance size**, producing the
-    typed SDK needed for an external ESP/aimbot.
-  - `pg2read.cpp` — external probe validating cross-process memory reads.
-  - `pg2scan.cpp` — external scanner for runtime structures (projection/view matrices,
-    live-matrix two-pass detection).
-  - `pg2meta.cpp` — external probe dumping the IL2CPP `CodeRegistration` / codegen
-    modules.
 
 ### Engineering
-- Confirmed the game is IL2CPP (metadata v39, Unity 6000).
-- **The IL2CPP runtime API is exported** by `GameAssembly.dll` (241 `il2cpp_*`
-  functions). An earlier "zero exports" reading was a bug in a hand-rolled PE export
-  parser; resolving via `GetProcAddress` works directly.
-- Confirmed `ReadProcessMemory` works against the game process (external tools avoid
-  injection).
-- Identified the injection fix: **`LoadLibraryA` over manual-mapping** — a manual map
-  of a `/MT` CRT module fails C++ runtime init, which caused the earlier crash. With
-  correct API signatures plus LoadLibrary injection, the dumper loads and runs cleanly.
-- Documented preferred ImageBase (`0x180000000`) handling for `CodeRegistration` /
-  `MetadataRegistration` RVA resolution.
-- Documented that on-process DLL injection is **blocked** (launcher returns a module
-  base but the injected `DllMain` never runs), verified with a minimal marker DLL and
-  across privilege/elevation configurations.
-- **Pivot to a fully external cheat**: no DLL in the game process; use external
-  scanning + static offsets for camera view-matrix and player-entity recovery.
+- Confirmed the target is Unity IL2CPP (metadata v39, Unity 6000) and that
+  `GameAssembly.dll` **exports** the `il2cpp_*` introspection API (241 functions).
+- Confirmed `ReadProcessMemory` works against the target (~2.6 GB readable),
+  enabling read-only external probes.
+- Recovered the live camera **view matrix** (row-major, last-row translation) and the
+  projection matrix for the world→clip transform.
+- Generated the v39 C++ SDK with `Il2CppInspectorRedux`; `CodeRegistration` /
+  `MetadataRegistration` match live reads.
+- Pinned base il2cpp struct offsets with a compiled `offsetof` probe.
+- Recovered runtime globals/offsets by decoding exported API function bodies.
+
+### Notes
+- All offsets are build-specific; regenerate after a game update.
+- Intended for authorized interoperability and reverse-engineering research on the
+  operator's own game files.
