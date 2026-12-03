@@ -11,8 +11,13 @@ adheres to semantic-ish versioning.
   `SECURITY`, code of conduct, issue/PR templates.
 - Source tools:
   - `PG2Mod.cpp` — external launcher that locates/launches the game and loads the
-    internal module.
-  - `pg2hack.cpp` — internal module; IL2CPP runtime resolver + class walker (dump mode).
+    internal module via `LoadLibrary` injection.
+  - `pg2hack.cpp` — internal module; IL2CPP runtime resolver + class walker. With the
+    game running it dumps 243 assemblies / 5079 classes with field offsets to
+    `C:\pg2\.dlog`.
+  - `pg2sdk.cpp` — internal module (v2 SDK dumper); walks every non-engine class and
+    records field **type**, field offset, and **class instance size**, producing the
+    typed SDK needed for an external ESP/aimbot.
   - `pg2read.cpp` — external probe validating cross-process memory reads.
   - `pg2scan.cpp` — external scanner for runtime structures (projection/view matrices,
     live-matrix two-pass detection).
@@ -20,10 +25,16 @@ adheres to semantic-ish versioning.
     modules.
 
 ### Engineering
-- Confirmed the game is IL2CPP with no exported `il2cpp_*` API.
+- Confirmed the game is IL2CPP (metadata v39, Unity 6000).
+- **The IL2CPP runtime API is exported** by `GameAssembly.dll` (241 `il2cpp_*`
+  functions). An earlier "zero exports" reading was a bug in a hand-rolled PE export
+  parser; resolving via `GetProcAddress` works directly.
 - Confirmed `ReadProcessMemory` works against the game process (external tools avoid
   injection).
+- Identified the injection fix: **`LoadLibraryA` over manual-mapping** — a manual map
+  of a `/MT` CRT module fails C++ runtime init, which caused the earlier crash. With
+  correct API signatures plus LoadLibrary injection, the dumper loads and runs cleanly.
 - Documented preferred ImageBase (`0x180000000`) handling for `CodeRegistration` /
   `MetadataRegistration` RVA resolution.
-- Identified the sorted `il2cpp_*` name table in `.rdata`.
-- In progress: recovering the parallel function-address array via static analysis.
+- Next step: collect the v2 typed SDK dump from a live session and assemble the
+  external ESP/aimbot structs.

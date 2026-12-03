@@ -21,7 +21,8 @@ Outputs are written to `build/Release/`:
 | Binary | Kind | Notes |
 |--------|------|-------|
 | `PG2Mod.exe` | External launcher | loads `pg2hack.dll` |
-| `pg2hack.dll` | Internal module | IL2CPP runtime resolver |
+| `pg2hack.dll` | Internal module | IL2CPP class walker (field offsets) |
+| `pg2sdk.dll` | Internal module | IL2CPP SDK dump (typed fields + sizes) |
 | `pg2read.exe` | External probe | memory-access check |
 | `pg2scan.exe` | External scanner | runtime structure scan |
 | `pg2meta.exe` | External probe | CodeRegistration dump |
@@ -33,6 +34,7 @@ call "D:\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 
 cl /nologo /O2 /MT /EHsc /W3 src/launcher/PG2Mod.cpp /Fe:PG2Mod.exe /link user32.lib advapi32.lib
 cl /nologo /O2 /MT /EHsc /W3 /LD src/module/pg2hack.cpp /Fe:pg2hack.dll /link advapi32.lib
+cl /nologo /O2 /MT /EHsc /W3 /LD src/module/pg2sdk.cpp  /Fe:pg2sdk.dll  /link advapi32.lib
 cl /nologo /O2 /MT /EHsc /W3 src/tools/pg2read.cpp /Fe:pg2read.exe /link psapi.lib
 cl /nologo /O2 /MT /EHsc /W3 src/tools/pg2scan.cpp /Fe:pg2scan.exe /link psapi.lib
 cl /nologo /O2 /MT /EHsc /W3 src/tools/pg2meta.cpp /Fe:pg2meta.exe /link psapi.lib

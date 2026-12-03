@@ -12,19 +12,21 @@ Recovered `GameAssembly.dll` + `global-metadata.dat` and produced class/field la
 with Il2CppDumper. Verified the dump by re-running it against the same binaries and
 confirming identical output.
 
-## 2. No exported IL2CPP API
+## 2. The IL2CPP API is exported
 
-`GameAssembly.dll` exposes **zero** `il2cpp_*` exports. That rules out
-`GetProcAddress`-based access and forces either:
-
-- pattern/signature recovery of the API, or
-- external (RPM) reads with statically-recovered offsets.
+`GameAssembly.dll` **does** export the IL2CPP runtime API — 241 `il2cpp_*` functions,
+including `il2cpp_domain_get_assemblies`, `il2cpp_assembly_get_image`,
+`il2cpp_image_get_class_count`, `il2cpp_image_get_class`, `il2cpp_class_get_fields`,
+`il2cpp_field_get_offset`, `il2cpp_field_get_type`, `il2cpp_type_get_name`, and
+`il2cpp_class_get_instance_size`. An earlier "zero exports" reading was a bug in a
+hand-rolled PE export parser, not the reality of the binary. Resolving via
+`GetProcAddress` works directly.
 
 ## 3. External memory reads work
 
 `ReadProcessMemory` succeeds against the game process (`pg2read.exe`). ~1200 readable
-committed regions (~2.6 GB). This makes the external probes safe: no injection, no risk
-of crashing the game while hunting structures.
+committed regions (~2.6 GB). This makes external probes safe: no injection, no risk of
+crashing the game while hunting structures.
 
 ## 4. Image base handling
 
@@ -40,30 +42,34 @@ MetadataRegistration = GameAssembly.base + (0x18B859880 - 0x180000000)
 ## 5. CodeRegistration layout
 
 Parsed as an array of `u32 count` + pointer entries (stride 16). The codegen-module
-list is reached from the last valid entry.
+list is reached from the last valid entry. A first read can return garbage while the
+target is still settling; a second read at the same address yields valid pointers —
+retry-on-partial is required.
 
-## 6. The API symbol table
+## 6. Runtime dumper (working) — `pg2hack.cpp`
 
-`.rdata` holds the full **sorted** `il2cpp_*` name table. There are no per-string data
-pointers — the resolver uses a base pointer into the blob plus an index into a parallel
-array of function addresses. Recovering that parallel array is the current step.
+A LoadLibrary-injectable module resolves the API with `GetProcAddress` and walks every
+assembly/image/class, writing class names, namespaces and field offsets to
+`C:\pg2\.dlog`. Injection uses **LoadLibraryA** (not manual-mapping): a manual map of a
+`/MT` CRT module fails to initialize C++ runtime state, which was the real cause of the
+earlier crash. With the correct API signatures plus LoadLibrary injection the module
+loads cleanly and dumps **243 assemblies / 5079 classes** (~1.2 MB of class+field data).
 
-## 7. Recovering API addresses
+## 7. SDK dumper (next) — `pg2sdk.cpp`
 
-Headless static analysis (Ghidra) is used to locate:
-
-- the resolver that indexes the name blob, and
-- the parallel function-address array.
-
-This yields the runtime API entry points (`il2cpp_class_get_fields`,
-`il2cpp_class_from_name`, `il2cpp_domain_get_assemblies`, etc.) without needing exports.
+Same injection mechanism, richer output: every non-engine class with **field type**
+(`il2cpp_field_get_type` + `il2cpp_type_get_name`), field offset, and **class instance
+size** (`il2cpp_class_get_instance_size`). This produces the structured SDK (structs for
+the player/transform/health/team/camera objects) needed to assemble an external
+ESP/aimbot against typed offsets instead of guessed ones.
 
 ## 8. Calibration anchors
 
 External scans (`pg2scan.exe`) verified stable runtime structures, e.g. the camera
-**projection matrix** (focal `m[0]`, `m[5]`; `m[11] == -1.0`). A two-pass scan was
-used to try to isolate the live view matrix (matrices that change between two
-snapshots) from static/baked ones.
+**projection matrix** (focal `m[0]`, `m[5]`; `m[11] == -1.0`). A two-pass scan was used
+to try to isolate the live view matrix (matrices that change between two snapshots)
+from static/baked ones; with the type information from §7 the true view matrix can be
+identified precisely.
 
 ## Notes
 

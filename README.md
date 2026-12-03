@@ -18,7 +18,8 @@ features it targets. Once it is functional, maintainers can flip it to public.
 ├── CMakeLists.txt
 ├── src/
 │   ├── launcher/PG2Mod.cpp     # external launcher
-│   ├── module/pg2hack.cpp      # internal IL2CPP module
+│   ├── module/pg2hack.cpp      # internal IL2CPP class walker (offsets)
+│   ├── module/pg2sdk.cpp       # internal IL2CPP SDK dumper (typed)
 │   └── tools/
 │       ├── pg2read.cpp
 │       ├── pg2scan.cpp
@@ -41,7 +42,8 @@ verified independently:
 | Tool | Purpose |
 |------|---------|
 | `PG2Mod.exe` | Launcher: locates/launches the game, then loads the internal module. |
-| `pg2hack.dll` | Internal module. Resolves the IL2CPP API at runtime and walks game classes. |
+| `pg2hack.dll` | Internal module. Resolves the IL2CPP API at runtime and walks game classes (field offsets). |
+| `pg2sdk.dll` | Internal module (v2). Walks every non-engine class and records field **type**, offset and class size. |
 | `pg2read.exe` | External probe: verifies `ReadProcessMemory` access to the game. |
 | `pg2scan.exe` | External scanner: locates runtime structures (projection/view matrices). |
 | `pg2meta.exe` | External probe: dumps the IL2CPP `CodeRegistration` / codegen modules. |
@@ -72,19 +74,21 @@ Both **CMake** and direct MSVC `cl` builds are supported. See
 
 Pixel Gun 2 is a **Unity IL2CPP** game. Two facts shape the design:
 
-1. **The IL2CPP API is not exported.** `GameAssembly.dll` exposes no `il2cpp_*`
-   exports, so the internal module cannot use `GetProcAddress` to reach the runtime.
-   Addresses are recovered by static analysis (see below).
+1. **The IL2CPP API is exported.** `GameAssembly.dll` exposes 241 `il2cpp_*`
+   exports, so the internal module reaches the runtime directly via `GetProcAddress`
+   (see below).
 2. **Gameplay is server-authoritative.** The server validates damage/ammo/stats, so the
    cheat surface is limited to client-side information (`ESP`) and aim assistance —
    not damage or economy hacks.
 
-### Recovering the IL2CPP API
+### Reaching the IL2CPP API
 
-`GameAssembly.dll` still contains the full set of `il2cpp_*` function names as a sorted
-string table in `.rdata`. Static analysis (Ghidra headless) is used to locate the name
-table, its resolver, and the parallel array of function addresses, which yields the
-runtime API entry points without relying on exports.
+The IL2CPP runtime API is **exported** by `GameAssembly.dll` (241 `il2cpp_*`
+functions, including the image/class/field introspection set used by the dumpers). The
+internal module resolves them with `GetProcAddress` and walks assemblies/images/classes
+at runtime. Injection uses `LoadLibraryA` rather than manual-mapping, because a manual
+map of a `/MT` CRT module does not initialize the C++ runtime correctly (this caused an
+earlier crash).
 
 ### External tools
 
@@ -101,8 +105,9 @@ a working state.
 
 1. **Dumped the game.** Recovered `GameAssembly.dll` + `global-metadata.dat` (metadata
    v39, Unity 6000) and produced class/field layouts with Il2CppDumper.
-2. **Checked for an exported API.** Confirmed `GameAssembly.dll` exposes **no**
-   `il2cpp_*` exports, which rules out `GetProcAddress`-based runtime access.
+2. **Confirmed the IL2CPP API is exported.** `GameAssembly.dll` exposes 241
+   `il2cpp_*` exports; `GetProcAddress`-based runtime access works directly. (An early
+   "zero exports" reading was a PE-export-parser bug.)
 3. **Verified external memory access.** Confirmed `ReadProcessMemory` works against the
    game process, which made safe external probes possible (no injection to crash the
    game while hunting structures).
@@ -112,11 +117,10 @@ a working state.
    not relative to the ASLR-loaded image).
 5. **Located the class metadata.** Parsed `CodeRegistration` (`u32 count` + pointer pairs)
    to reach the codegen-module list.
-6. **Found the API symbol table.** `GameAssembly.dll` `.rdata` contains the full sorted
-   `il2cpp_*` name table (no per-string pointers), so the resolver uses a base pointer +
-   index into a parallel function-address array.
-7. **Recovering API addresses.** Headless static analysis is used to locate the resolver
-   and the parallel address array, yielding the runtime API entry points.
+6. **Runtime dumper works.** A LoadLibrary-injectable module resolves the exported API
+   and dumps 243 assemblies / 5079 classes with field offsets to `C:\pg2\.dlog`.
+7. **Typed SDK dumper (next).** `pg2sdk.cpp` records field types and class sizes to
+   build the exact structs for an external ESP/aimbot.
 8. **Calibration anchors.** External scans identified stable runtime structures (e.g. the
    camera projection matrix) to anchor pointer chains while investigating.
 
