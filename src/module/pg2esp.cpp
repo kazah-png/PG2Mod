@@ -1,9 +1,8 @@
-// pg2esp.cpp - FULLY-EXTERNAL enemy position reader.
-// Confirmed layout (from meta dump):
-//   NetworkObjectMeta+0x20 = _shadow (NetworkObjectHeaderSnapshot obj)
-//   snapshot._ptr at snapshot+0x28 -> raw header, raw+0 == networkId
-//   raw header: flags@+24 (HasMainNetworkTRSP=8); main TRSP data right after
-//   20-word header => NetworkTRSPData{Parent@0, Position@+8} -> pos at raw+80+8=raw+88
+// pg2esp.cpp - dump the player's NetworkObject Instance + NetworkedBehaviours.
+// Confirmed: player meta (stride24 value@+16), snapshot@meta+0x20, header raw flags=0x20
+// (no main TRSP), so the position lives in a behaviour (NetworkTransform._renderPosition
+// @+0xB4). Try NetworkObjectMeta.Instance @+0xF0 -> NetworkObject -> NetworkedBehaviours
+// @+0x70 (NetworkBehaviour[] -> elements at +0x20). Dump each behaviour's floats to find pos.
 // Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
 #include <windows.h>
 #include <cstdio>
@@ -104,24 +103,64 @@ static DWORD WINAPI EspThread(LPVOID){
         if(nxt==-1) continue;
         read8(e+8,&key,8); read8(e+16,&meta,8);
         if(meta<0x10000||(meta&7)) continue;
-        // is this a player's meta?
         bool isP=false;
         for(int pi=0;pi<np;pi++){ if(playerIds[pi]==(int)key){ isP=true; break; } }
-        if(!isP) continue;
-        // snapshot at meta+0x20
+        if(!isP) continue;   // only players
+
+        uintptr_t instance=0; read8(meta+0xF0,&instance,8);
         uintptr_t snap=0; read8(meta+0x20,&snap,8);
-        uintptr_t rawp=0;
-        if(snap>=0x10000) read8(snap+0x28,&rawp,8);
-        if(rawp<0x10000){ sprintf_s(b,sizeof(b),"OBJ id=%lld snap=0x%llX raw=0\n",(long long)key,(unsigned long long)snap); stg(b); continue; }
-        int flags=0; read8(rawp+24,&flags,4);
-        // TRSP position candidates
-        float pos[3]={0,0,0};
-        memcpy(pos,&((const unsigned char*)rawp)[88],12);
-        float posb[3]={0,0,0}; memcpy(posb,&((const unsigned char*)rawp)[80],12);
-        bool usable = live(pos[0])&&live(pos[1])&&live(pos[2]);
-        sprintf_s(b,sizeof(b),"OBJ id=%lld flags=%02X trsp=%d pos88=(%.2f,%.2f,%.2f) pos80=(%.2f,%.2f,%.2f) %s\n",
-            (long long)key,flags,(flags&8)?1:0,
-            pos[0],pos[1],pos[2], posb[0],posb[1],posb[2], usable?"OK":"bad"); stg(b);
+        uintptr_t rawp=0; if(snap>=0x10000) read8(snap+0x28,&rawp,8);
+        sprintf_s(b,sizeof(b),"== PLAYER id=%lld meta=0x%llX instance=0x%llX snap=0x%llX raw=0x%llX ==\n",
+            (long long)key,(unsigned long long)meta,(unsigned long long)instance,(unsigned long long)snap,(unsigned long long)rawp); stg(b);
+
+        if(instance<0x10000){ stg("  no instance\n"); continue; }
+        // dump instance header words
+        uintptr_t nobj = instance;
+        // NetworkObject fields: Ptr+0x20, _runner+0x30, Meta+0x38, NestedObjects+0x68, NetworkedBehaviours+0x70
+        uintptr_t bArray=0; read8(nobj+0x70,&bArray,8);
+        int bhCount=0;
+        read8(bArray+0x18,&bhCount,4); // array length? (System.Array length at +0x18)
+        unsigned char bld[0x20]={0};
+        if(bArray>=0x10000) read8(bArray,&bld,0x20);
+        uintptr_t bData = bArray? bArray+0x20 : 0;
+        sprintf_s(b,sizeof(b),"  behaviours array=0x%llX len=%d data=0x%llX\n",(unsigned long long)bArray,bhCount,(unsigned long long)bData); stg(b);
+        if(bData<0x10000) { stg("  no behaviour data\n"); continue; }
+        if(bhCount>64) bhCount=64;
+        // also scan instance for position floats broadly
+        unsigned char idump[0x200]={0}; read8(nobj,idump,0x200);
+        stg("  instance position-triple candidates: ");
+        int pc=0;
+        for(int o=0;o+12<0x200 && pc<6;o+=4){
+            float f[3]; memcpy(f,idump+o,12);
+            if(live(f[0])&&live(f[1])&&live(f[2])){
+                float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
+                if(d2>1.0f && d2<1e8f){ char tmp[80]; sprintf_s(tmp,sizeof(tmp),"@%03X(%.1f,%.1f,%.1f) ",o,f[0],f[1],f[2]); stg(tmp); pc++; }
+            }
+        }
+        stg("\n");
+        // behaviours: each element is a pointer to NetworkBehaviour; scan each for floats
+        for(int bi=0; bi<bhCount; bi++){
+            uintptr_t bev=0; read8(bData+(uintptr_t)bi*8,&bev,8);
+            if(bev<0x10000||(bev&7)) continue;
+            unsigned char bd[0x240]={0}; read8(bev,bd,0x240);
+            // NetworkTransform._renderPosition @+0xB4 ; also scan floats generally
+            float rp[3]={0,0,0}; memcpy(rp,&((const unsigned char*)bd)[0xB4],12);
+            bool rpok = live(rp[0])&&live(rp[1])&&live(rp[2]);
+            // vtable ptr
+            uintptr_t vt=0; memcpy(&vt,bd,8);
+            sprintf_s(b,sizeof(b),"  behaviour[%d] vt=0x%llX rp@B4=(%.1f,%.1f,%.1f)%s\n",
+                bi,(unsigned long long)vt,rp[0],rp[1],rp[2],rpok?" <POS?":"");
+            // for safety append any plausible world triple found in the behaviour
+            int added=0;
+            for(int o=0;o+12<0x240 && added<4;o+=4){
+                float f[3]; memcpy(f,bd+o,12);
+                if(live(f[0])&&live(f[1])&&live(f[2])){
+                    float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
+                    if(d2>1.0f && d2<1e8f && f[1]>-100&&f[1]<300){ char tmp[128]; sprintf_s(tmp,sizeof(tmp),"   f@%03X=(%.1f,%.1f,%.1f)\n",o,f[0],f[1],f[2]); stg(tmp); added++; }
+                }
+            }
+        }
+        stg("\n");
         reported++;
     }
     sprintf_s(b,sizeof(b),"done reported=%d\n",reported); stg(b);
