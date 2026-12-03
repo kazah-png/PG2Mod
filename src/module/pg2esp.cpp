@@ -94,8 +94,7 @@ static DWORD WINAPI EspThread(LPVOID){
         uintptr_t bArr=0; read8(inst+0x70,&bArr,8);
         int bLen=0; if(bArr>=0x10000) read8(bArr+0x18,&bLen,4); if(bLen<0||bLen>64)bLen=0;
         // scan each behaviour for a plausible world pos
-        float best[3]={0,0,0}; int bestScore=0;
-        for(int bi=0; bi<bLen && bestScore>0 && false; bi++); // placeholder
+        float best[3]={0,0,0}; int bestOff=-1, bestBi=-1, bestScore=0;
         for(int bi=0; bi<bLen; bi++){
             uintptr_t bev=0; read8(bArr+0x20+(uintptr_t)bi*8,&bev,8);
             if(bev<0x10000||(bev&7)) continue;
@@ -106,11 +105,10 @@ static DWORD WINAPI EspThread(LPVOID){
                     if(f[1]>0.5f&&f[1]<60&&fabsf(f[0])<1e5f&&fabsf(f[2])<1e5f){
                         float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
                         if(d2>2&&d2<1e6f){
-                            // score: prefer y between 3 and 20 (character), larger magnitudes ok
                             int sc=0;
                             if(f[1]>2&&f[1]<20) sc+=100;
                             if(fabsf(f[0])>2) sc++; if(fabsf(f[2])>2) sc++;
-                            if(sc>bestScore){ best[0]=f[0];best[1]=f[1];best[2]=f[2]; bestScore=sc; }
+                            if(sc>bestScore){ best[0]=f[0];best[1]=f[1];best[2]=f[2]; bestScore=sc; bestOff=o; bestBi=bi; }
                         }
                     }
                 }
@@ -119,8 +117,8 @@ static DWORD WINAPI EspThread(LPVOID){
         if(bestScore>0){
             char tag[16]="";
             if(isPl) strcpy_s(tag,sizeof(tag),"<PLAY>");
-            sprintf_s(b,sizeof(b),"OBJ id=%d %s bLen=%d pos=(%.2f,%.2f,%.2f) score=%d\n",
-                (int)key,tag,bLen,best[0],best[1],best[2],bestScore); stg(b);
+            sprintf_s(b,sizeof(b),"OBJ id=%d %s bLen=%d bi=%d boff=%03X pos=(%.2f,%.2f,%.2f) score=%d\n",
+                (int)key,tag,bLen,bestBi,bestOff,best[0],best[1],best[2],bestScore); stg(b);
             if(++hits>200) break;
         }
     }
