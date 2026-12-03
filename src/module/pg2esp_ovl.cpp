@@ -169,9 +169,9 @@ static void draw_overlay(){
             }}
         }
     }
-    // status HUD (always, proves render + live state)
-    { char hud[128]; sprintf(hud,"PG2 ESP view=%d ents=%d drawn=%d fov=%.0f",(int)g_hasview,(int)g_ne,drawn,g_fov);
-      for(int yy=0; yy<20 && yy<g_sh; yy++){ for(int xx=0; xx<300 && xx<g_sw; xx++){
+    // status HUD (always, proves render + live state). Write drawn count into the log once/s
+    { static long lastD=0; if((InterlockedIncrement(&lastD)&7)==0){ char t[64]; sprintf(t,"drawn=%d\n",drawn); stg(t); }
+      for(int yy=0; yy<18 && yy<g_sh; yy++){ for(int xx=0; xx<24 && xx<g_sw; xx++){
           BYTE* px=(BYTE*)g_bits+((size_t)yy*g_sw+xx)*4; px[0]=0;px[1]=255;px[2]=0;px[3]=200; } } }
     POINT pt={0,0}; SIZE sz={w,h}; POINT src={0,0};
     BLENDFUNCTION bf={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
@@ -239,7 +239,7 @@ static DWORD WINAPI OvlThread(LPVOID){
         }
         if(g_ovl) draw_overlay();
         DWORD now=GetTickCount();
-        if(now-lastLog>3000){ char t[80]; sprintf(t,"tick view=%d ents=%d ovl=%d\n",(int)g_hasview,(int)g_ne,(g_ovl!=NULL)); stg(t); lastLog=now; }
+        if(now-lastLog>2500){ char t[80]; sprintf(t,"tick view=%d ents=%d ovl=%d\n",(int)g_hasview,(int)g_ne,(g_ovl!=NULL)); stg(t); lastLog=now; }
         if((GetAsyncKeyState(VK_END)&0x8000)||(GetAsyncKeyState(VK_ESCAPE)&0x8000)) break;
         Sleep(20);
     }
