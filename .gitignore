@@ -1,0 +1,25 @@
+# build outputs
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+*.log
+
+# tool data / dumps
+ghidra_work/
+**/.dlog
+**/.done
+*.gpr
+*.rep/
+*.lock
+
+# IDE / OS
+.vscode/
+.vs/
+.DS_Store
+Thumbs.db
+
+# local config
+config.bin
+*.ini
