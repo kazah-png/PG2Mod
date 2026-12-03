@@ -1,7 +1,6 @@
-// pg2esp.cpp - find avatar NetworkObjects via meta.Instance, read NetworkTransform
-// render position from behaviours. Player-refs are logical structs; avatars are real
-// NetworkObjects with Instance+0xF0 -> NetworkedBehaviours(+0x70) -> behaviours ->
-// position. Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp
+// pg2esp.cpp - for each PLAYER's Instance, dump its NetworkedBehaviours: vt,
+// the triple at +0xB4 (NetworkTransform._renderPosition) and any pos-like floats.
+// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -72,6 +71,7 @@ static DWORD WINAPI EspThread(LPVOID){
     if(!sim){ stg("no simulation\n"); return 1; }
     char b[320];
 
+    // player ids + their metadata
     uintptr_t pld=0; read8(sim+0x170,&pld,8);
     uintptr_t pArr=0; int32_t pCount=0;
     read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
@@ -91,8 +91,8 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"metaLookup count=%d\n",mCount); stg(b);
     if(mCount>32768) mCount=32768;
 
-    int hits=0, instCount=0;
-    for(int i=0;i<mCount;i++){
+    int handled=0;
+    for(int i=0;i<mCount && handled<np*4+4;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
         uintptr_t e=mArr+0x20+(uintptr_t)i*24;
         read8(e,&hash,4);
@@ -101,54 +101,45 @@ static DWORD WINAPI EspThread(LPVOID){
         if(nxt==-1) continue;
         read8(e+8,&key,8); read8(e+16,&meta,8);
         if(meta<0x10000||(meta&7)) continue;
-        bool isPk=false; for(int pi=0;pi<np;pi++) if(playerIds[pi]==(int)key) isPk=true;
-        // Instance
+        bool isP=false;
+        for(int pi=0;pi<np;pi++){ if(playerIds[pi]==(int)key){ isP=true; break; } }
+        if(!isP) continue;
+        handled++;
         uintptr_t inst=0; read8(meta+0xF0,&inst,8);
-        if(inst<0x10000||(inst&7)) continue;
-        instCount++;
-        // NetworkObject.NetworkedBehaviours @+0x70 (array)
-        uintptr_t bArr=0; read8(inst+0x70,&bArr,8);
-        int bLen=0; if(bArr>=0x10000) read8(bArr+0x18,&bLen,4); // array Length at +0x18
-        if(bLen>64) bLen=64;
-        if(bArr<0x10000) bLen=0;
-        // scan instance bytes + behave for position
-        unsigned char idu[0x180]={0}; read8(inst,idu,0x180);
-        int bestOff=-1; float bestY=999;
-        for(int o=0;o+12<0x180;o+=4){
-            float f[3]; memcpy(f,idu+o,12);
-            if(live(f[0])&&live(f[1])&&live(f[2])){
-                if(f[1]>0&&f[1]<400&&fabsf(f[0])<20000&&fabsf(f[2])<20000){
+        sprintf_s(b,sizeof(b),"==== id=%d inst=0x%llX ====\n",(int)key,(unsigned long long)inst); stg(b);
+        if(inst<0x10000){ stg("  no inst\n"); continue; }
+        // NetworkedBehaviours @ +0x70 (array) and NestedObjects @+0x68
+        uintptr_t bArr=0, nArr=0;
+        read8(inst+0x70,&bArr,8); read8(inst+0x68,&nArr,8);
+        int bLen=0; if(bArr>=0x10000) read8(bArr+0x18,&bLen,4);
+        if(bLen<0||bLen>64) bLen=0;
+        int nLen=0; if(nArr>=0x10000) read8(nArr+0x18,&nLen,4);
+        if(nLen>64) nLen=0;
+        sprintf_s(b,sizeof(b),"  behaviours len=%d arr=0x%llX ; nested len=%d arr=0x%llX\n",
+            bLen,(unsigned long long)bArr,nLen,(unsigned long long)nArr); stg(b);
+        // behaviours
+        for(int bi=0; bi<bLen; bi++){
+            uintptr_t bev=0; read8(bArr+0x20+(uintptr_t)bi*8,&bev,8);
+            if(bev<0x10000||(bev&7)) continue;
+            unsigned char bd[0x300]={0}; read8(bev,bd,0x300);
+            uintptr_t vt=0; memcpy(&vt,bd,8);
+            // _renderPosition @ +0xB4
+            float rp[3]={0,0,0}; memcpy(rp,&((const unsigned char*)bd)[0xB4],12);
+            float rp2[3]={0,0,0}; memcpy(rp2,&((const unsigned char*)bd)[0xB0],12);
+            sprintf_s(b,sizeof(b),"   B[%d] vt=0x%llX  @B4=(%.2f,%.2f,%.2f) @B0=(%.2f,%.2f,%.2f)\n",
+                bi,(unsigned long long)vt,rp[0],rp[1],rp[2],rp2[0],rp2[1],rp2[2]); stg(b);
+            // also scan behaviour for a plausible world triple near offsets 0..0x240
+            for(int o=0x00;o+12<0x240;o+=4){
+                float f[3]; memcpy(f,bd+o,12);
+                if(live(f[0])&&live(f[1])&&live(f[2])&&f[1]>0&&f[1]<400&&fabsf(f[0])<20000&&fabsf(f[2])<20000){
                     float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
-                    if(d2>1&&d2<1e8f){ if(fabsf(f[1]-8)<fabsf(bestY-8)){bestY=f[1];bestOff=o;} }
+                    if(d2>4&&d2<1e8f){ char t[96]; sprintf_s(t,sizeof(t),"     f@%03X=(%.1f,%.1f,%.1f)\n",o,f[0],f[1],f[2]); stg(t); }
                 }
             }
         }
-        if(bestOff<0 && bLen>0 && bArr>=0x10000){
-            for(int bi=0;bi<bLen&&bestOff<0;bi++){
-                uintptr_t bev=0; read8(bArr+0x20+(uintptr_t)bi*8,&bev,8);
-                if(bev<0x10000) continue;
-                unsigned char bd[0x240]={0}; read8(bev,bd,0x240);
-                for(int o=0;o+12<0x240;o+=4){
-                    float f[3]; memcpy(f,bd+o,12);
-                    if(live(f[0])&&live(f[1])&&live(f[2])&&f[1]>0&&f[1]<400){
-                        if(fabsf(f[0])<20000&&fabsf(f[2])<20000){
-                            float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
-                            if(d2>1&&d2<1e8f&&fabsf(f[1]-8)<fabsf(bestY-8)){bestY=f[1];}
-                        }
-                    }
-                }
-            }
-        }
-        float px=0,py=0,pz=0;
-        if(bestOff>=0){
-            unsigned char bb[0x240]={0}; read8(inst,bb,0x240);
-            memcpy(&px,bb+bestOff,4); memcpy(&py,bb+bestOff+4,4); memcpy(&pz,bb+bestOff+8,4);
-        }
-        sprintf_s(b,sizeof(b),"AV i=%d inst=0x%llX %s pos=(%.2f,%.2f,%.2f)\n",
-            (int)key,(unsigned long long)inst,(isPk?"<PLAYERREF>":""),px,py,pz); stg(b);
-        if(++hits>260) break;
+        stg("\n");
     }
-    sprintf_s(b,sizeof(b),"done inst=%d hits=%d\n",instCount,hits); stg(b);
+    sprintf_s(b,sizeof(b),"done handled=%d\n",handled); stg(b);
     return 0;
 }
 
