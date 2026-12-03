@@ -93,6 +93,21 @@ camPos=(1.2, -2.3, -44.3)
 -1.1825  2.2900 44.2795  1.0000
 ```
 
+## 8c. Entity-list brute force is not viable
+
+A two-pass movement scanner was built to find live player `Vector3`s by diffing
+whole writable memory. In practice it collected **~717M candidates**: near-zero / low
+magnitude floats exist throughout the heap, so no range filter isolates player
+positions, and the cluster dedupe became O(n²) (the run hung at ~10 GB).
+
+**Result:** a full-memory movement scan cannot cleanly separate players on this
+build. Finding the entity list in clean form requires either (a) re-entering the
+process (blocked, see §9), or (b) walking the IL2CPP object graph externally from
+metadata-derived static offsets, which is the remaining heavy path.
+
+The camera view matrix (§8b) and projection remain the solid, anchored foundation
+for the world→screen transform.
+
 ## 9. On-process DLL loading is blocked
 
 A series of controlled injections (via `LoadLibraryA` from the launcher) were tried
