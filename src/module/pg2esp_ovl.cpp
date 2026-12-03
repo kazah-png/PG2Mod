@@ -32,6 +32,7 @@ static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 
 static float g_view[16]; static bool g_hasview=false; static float g_campos[3];
 static float g_viewc[8][16]; static float g_camc[8][3]; static int g_nviewc=0;
+static float g_vpfull[8][16]; static int g_nvpfull=0;   // real world->clip view-proj matrices
 static int g_curview=0;
 static float g_bestfov=66.0f;
 static struct E{ int id; float x,y,z,w; } g_ents[256]; static int g_ne=0;
@@ -45,7 +46,7 @@ static void mul4(const float a[16],const float b[16],float o[16]){
 }
 
 static void scan_view(){
-    g_nviewc=0; g_hasview=false;
+    g_nviewc=0; g_nvpfull=0; g_hasview=false;
     MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0;
     while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
         uintptr_t ok=(uintptr_t)mbi.BaseAddress;
@@ -54,12 +55,21 @@ static void scan_view(){
             size_t sz=mbi.RegionSize; if(sz>16ULL*1024*1024) sz=16ULL*1024*1024;
             for(size_t i=0;i+64<sz;i+=16){
                 const float* m=(const float*)(pb+i);
+                // candidate 1: full view-projection world->clip (real camera render matrix):
+                // perspective (|m11|>0.1), finite, translation populated, m15 ~ 0
+                float allfin = m[0]==m[0]&&m[5]==m[5]&&m[10]==m[10]&&m[11]==m[11]&&m[12]==m[12]&&m[13]==m[13]&&m[14]==m[14];
+                if(allfin && fabsf(m[11])>0.1f && fabsf(m[15])<1e-3f
+                   && fabsf(m[12])<3e5f && fabsf(m[13])<3e5f && fabsf(m[14])<3e5f
+                   && fabsf(m[0])>0.01f && (m[5]>0.2f&&m[5]<4e6f)){
+                    if(g_nvpfull<8) memcpy(g_vpfull[g_nvpfull++],m,64);
+                }
+                // candidate 2: orthonormal pose transform (backup)
                 if(!(m[15]==1.0f && m[13]>0.5f&&m[13]<20.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f)) continue;
                 float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
                 float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
                 float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
-                if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
-                    if(g_nviewc<8){ memcpy(g_viewc[g_nviewc],m,64); g_camc[g_nviewc][0]=m[12];g_camc[g_nviewc][1]=m[13];g_camc[g_nviewc][2]=m[14]; g_nviewc++; }
+                if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)&&g_nviewc<8){
+                    memcpy(g_viewc[g_nviewc],m,64); g_camc[g_nviewc][0]=m[12];g_camc[g_nviewc][1]=m[13];g_camc[g_nviewc][2]=m[14]; g_nviewc++; 
                 }
             }
         }
@@ -67,7 +77,8 @@ static void scan_view(){
         base=ok+mbi.RegionSize;
         if(base>0x7FFFFFFF00000000ULL) break;
     }
-    if(g_nviewc>0){ memcpy(g_view,g_viewc[0],64); g_campos[0]=g_camc[0][0];g_campos[1]=g_camc[0][1];g_campos[2]=g_camc[0][2]; g_hasview=true; }
+    if(g_nviewc>0){ memcpy(g_view,g_viewc[0],64); g_campos[0]=g_camc[0][0];g_campos[1]=g_camc[0][1];g_campos[2]=g_camc[0][2]; }
+    if(g_nvpfull>0) g_hasview=true;
 }
 
 static void refresh_entities(){
@@ -141,6 +152,14 @@ static int score_proj(const float vp[16], const E*ents,int ne,float*cent){
 static void calibrate_vp(float* out_vp){
     float aspect=(float)g_sw/(float)g_sh;
     int bestOn=0; float bestScore=0; int did=false; memcpy(out_vp,g_view,64);
+    // PRIORITY 1: real world->clip view-proj matrices from the game's render. These already
+    // contain the correct camera view+projection, so use them DIRECTLY (no FOV composition).
+    // The real camera is the one that projects the entities best.
+    for(int pi=0; pi<g_nvpfull; pi++){
+        float cent=0; int on=score_proj(g_vpfull[pi],g_ents,g_ne,&cent);
+        float comp=(float)on*100.0f + (cent>0?cent:0.0f);
+        if(comp>bestScore || (bestOn==0 && comp>0)){ bestOn=on; bestScore=comp; did=true; memcpy(out_vp,g_vpfull[pi],64); g_bestfov=-1; }
+    }
     int nviews = g_nviewc>0?g_nviewc:1;
     // only apply the camera bonus per-view when we have real cached views (g_camc is only
     // valid alongside g_viewc). When g_nviewc==0 fall back to the safe ovl16 behaviour.
@@ -310,7 +329,7 @@ static DWORD WINAPI OvlThread(LPVOID){
         }
         if(g_ovl) draw_overlay();
         DWORD now=GetTickCount();
-        if(now-lastLog>2500){ char t[80]; sprintf(t,"tick view=%d ents=%d ovl=%d\n",(int)g_hasview,(int)g_ne,(g_ovl!=NULL)); stg(t); lastLog=now; }
+        if(now-lastLog>2500){ char t[96]; sprintf(t,"tick vpfull=%d view=%d ents=%d ovl=%d fov=%.0f\n",g_nvpfull,(int)g_hasview,(int)g_ne,(g_ovl!=NULL),g_bestfov); stg(t); lastLog=now; }
         if((GetAsyncKeyState(VK_END)&0x8000)||(GetAsyncKeyState(VK_ESCAPE)&0x8000)) break;
         Sleep(20);
     }
