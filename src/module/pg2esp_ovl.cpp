@@ -106,15 +106,16 @@ static void refresh_entities(){
         for(int bi=0; bi<bLen; bi++){
             uintptr_t bev=0; rd(bArr+0x20+(uintptr_t)bi*8,&bev,8);
             if(bev<0x10000||(bev&7)) continue;
-            unsigned char bd[0x300]={0}; rd(bev,bd,0x300);
-            for(int o=0x00;o+12<0x300;o+=4){
-                float f[3]; memcpy(f,bd+o,12);
-                if(live(f[0])&&live(f[1])&&live(f[2])&&f[1]>0.5f&&f[1]<60&&fabsf(f[0])<1e5f&&fabsf(f[2])<1e5f){
-                    float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
-                    if(d2>2&&d2<1e6f){ int sc=0; if(f[1]>2&&f[1]<20)sc+=100; if(fabsf(f[0])>2)sc++; if(fabsf(f[2])>2)sc++;
-                        if(sc>bestScore){ best[0]=f[0];best[1]=f[1];best[2]=f[2];bestScore=sc; } }
-                }
-            }
+            // NetworkTransform holds _transform(+0xA0, ptr) and _renderPosition(+0xB4, Vector3).
+            // Read the render pos directly at the fixed offset; other behaviour types are
+            // rejected by the plausible-target filter. This is exact, not a byte guess.
+            uintptr_t tf=0; rd(bev+0xA0,&tf,8);
+            if(tf<0x10000||(tf&7)) continue;         // must look like a Transform ptr
+            float f[3]={0,0,0}; rd(bev+0xB4,f,12);
+            if(!live(f[0])||!live(f[1])||!live(f[2])||f[1]<0.5f||f[1]>60||fabsf(f[0])>1e5f||fabsf(f[2])>1e5f) continue;
+            float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
+            if(d2>2&&d2<1e6f){ int sc=0; if(f[1]>2&&f[1]<20)sc+=100; if(fabsf(f[0])>2)sc++; if(fabsf(f[2])>2)sc++;
+                if(sc>bestScore){ best[0]=f[0];best[1]=f[1];best[2]=f[2];bestScore=sc; } }
         }
         if(bestScore>=102){
             if(fabsf(best[1]-5.0f)<0.01f && fabsf(best[0]-best[2])<0.01f) continue;
