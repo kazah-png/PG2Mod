@@ -35,6 +35,7 @@ static struct E{ int id; float x,y,z,w; } g_ents[256]; static int g_ne=0;
 static int g_sw=1920, g_sh=1080; static float g_fov=66.0f;
 static uintptr_t g_sim=0;
 static volatile LONG g_run=1;
+static volatile int debugged=0;
 
 static void mul4(const float a[16],const float b[16],float o[16]){
     for(int r=0;r<4;r++) for(int c=0;c<4;c++){ float s=0; for(int k=0;k<4;k++) s+=a[r*4+k]*b[k*4+c]; o[r*4+c]=s; }
@@ -151,6 +152,15 @@ static void draw_overlay(){
         float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
         float vp[16]; mul4(p,g_view,vp);
         int local=-1; float bd=1e18f; for(int i=0;i<g_ne;i++) if(g_ents[i].w>=0&&g_ents[i].w<bd){bd=g_ents[i].w;local=i;}
+        // one-shot projection debug
+        if(!debugged && g_ne>0 && g_hasview){
+            debugged=true; int di=(local==0)?1:0; if(di>=g_ne)di=0;
+            float cx=vp[0]*g_ents[di].x+vp[4]*g_ents[di].y+vp[8]*g_ents[di].z+vp[12];
+            float cw=vp[3]*g_ents[di].x+vp[7]*g_ents[di].y+vp[11]*g_ents[di].z+vp[15];
+            char t[200]; sprintf(t,"dbg: ent#%d pos=(%.1f,%.1f,%.1f) cx=%.2f cw=%.3f vp00=%.3f vp05=%.3f vp11=%.3f cam=(%.1f,%.1f,%.1f)\n",
+               di,g_ents[di].x,g_ents[di].y,g_ents[di].z,cx,cw,vp[0],vp[5],vp[11],g_campos[0],g_campos[1],g_campos[2]);
+            stg(t);
+        }
         for(int i=0;i<g_ne;i++){
             if(i==local) continue;
             float hx,hy,fx,fy;
