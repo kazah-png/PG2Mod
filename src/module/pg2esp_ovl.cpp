@@ -31,7 +31,7 @@ static bool like_list(uintptr_t obj){
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 
 static float g_view[16]; static bool g_hasview=false; static float g_campos[3];
-static float g_viewc[8][16]; static float g_camc[8][3]; static int g_nviewc=0;
+static float g_viewc[8][16]; static float g_camc[8][3]; static uintptr_t g_camaddr[8]; static int g_nviewc=0;
 static int g_curview=0;
 static float g_bestfov=66.0f;
 static struct E{ int id; float x,y,z,w; } g_ents[256]; static int g_ne=0;
@@ -53,13 +53,13 @@ static void scan_view(){
             const unsigned char* pb=(const unsigned char*)ok;
             size_t sz=mbi.RegionSize; if(sz>16ULL*1024*1024) sz=16ULL*1024*1024;
             for(size_t i=0;i+64<sz;i+=16){
-                const float* m=(const float*)(pb+i);
+                const float* m=(const float*)(pb+i); uintptr_t addr=ok+i;
                 if(!(m[15]==1.0f && m[13]>0.5f&&m[13]<20.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f)) continue;
                 float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
                 float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
                 float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
                 if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
-                    if(g_nviewc<8){ memcpy(g_viewc[g_nviewc],m,64); g_camc[g_nviewc][0]=m[12];g_camc[g_nviewc][1]=m[13];g_camc[g_nviewc][2]=m[14]; g_nviewc++; }
+                    if(g_nviewc<8){ memcpy(g_viewc[g_nviewc],m,64); g_camc[g_nviewc][0]=m[12];g_camc[g_nviewc][1]=m[13];g_camc[g_nviewc][2]=m[14]; g_camaddr[g_nviewc]=addr; g_nviewc++; }
                 }
             }
         }
@@ -68,6 +68,24 @@ static void scan_view(){
         if(base>0x7FFFFFFF00000000ULL) break;
     }
     if(g_nviewc>0){ memcpy(g_view,g_viewc[0],64); g_campos[0]=g_camc[0][0];g_campos[1]=g_camc[0][1];g_campos[2]=g_camc[0][2]; g_hasview=true; }
+}
+
+// cheap per-frame refresh: re-read each cached camera buffer (64B) instead of
+// rescanning all memory. Full scan re-runs only if every candidate address died.
+static void refresh_view_cheap(){
+    if(g_nviewc<=0) return;
+    int alive=0;
+    for(int i=0;i<g_nviewc;i++){
+        float m[16]; if(!rd(g_camaddr[i],m,64)) continue;
+        float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
+        float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
+        float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
+        if(m[15]==1.0f&&m[13]>0.5f&&m[13]<20.0f&&fabsf(m[12])<2e4f&&fabsf(m[14])<2e4f
+           &&(c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
+            memcpy(g_viewc[i],m,64); g_camc[i][0]=m[12];g_camc[i][1]=m[13];g_camc[i][2]=m[14]; alive++; if(!g_hasview){ memcpy(g_view,m,64);g_campos[0]=m[12];g_campos[1]=m[13];g_campos[2]=m[14];g_hasview=true; }
+        }
+    }
+    if(alive==0){ g_hasview=false; g_nviewc=0; } // died -> force a full rescan next frame
 }
 
 static void refresh_entities(){
@@ -184,8 +202,14 @@ static void draw_overlay(){
 
 
     int drawn=0;
-    float vp[16]; memcpy(vp,g_view,64);
-    if(g_hasview && g_ne>0){ calibrate_vp(vp); }
+    float vp[16]; static float s_vp[16]; static DWORD s_lastCal=0; static bool s_havevp=false;
+    if(s_havevp) memcpy(vp,s_vp,64); else memcpy(vp,g_view,64);
+    // recalibrate at ~8Hz; between those re-use the last good vp (huge cost saver)
+    if(g_hasview && g_ne>0 && (GetTickCount()-s_lastCal>125)){
+        float tmp[16]; memcpy(tmp,vp,64);
+        calibrate_vp(tmp);
+        memcpy(s_vp,tmp,64); s_havevp=true; s_lastCal=GetTickCount();
+    }
     int local=-1; float bd=1e18f; for(int i=0;i<g_ne;i++) if(g_ents[i].w>=0&&g_ents[i].w<bd){bd=g_ents[i].w;local=i;}
     if(g_hasview){
 
@@ -281,7 +305,7 @@ static DWORD WINAPI OvlThread(LPVOID){
         MSG msg;
         while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
         SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        scan_view();
+        if(g_nviewc<=0) scan_view(); else refresh_view_cheap(); // cheap by default, full scan only on miss
         refresh_entities();
         // if no sim or no entities this pass and it's been a while, re-locate the sim
         // (survives map/round changes where the runner is recreated)
