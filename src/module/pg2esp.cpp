@@ -101,36 +101,40 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"playerDataLookup=0x%llX metaLookup=0x%llX\n",(unsigned long long)pld,(unsigned long long)ml); stg(b);
     if(!like_dict(pld)){ stg("playerDataLookup not dict-like\n"); return 1; }
 
-    uintptr_t pEntries=0; int32_t pCount=0;
-    read8(pld+0x18,&pEntries,8); read8(pld+0x20,&pCount,4);
-    sprintf_s(b,sizeof(b),"players count=%d entries=0x%llX\n",pCount,(unsigned long long)pEntries); stg(b);
-
-    // each used entry: hash(int)@+0, next(int)@+4, key(PlayerRef=int)@+8, value(NetworkId=int)@+12, entry size 16
+    uintptr_t pArr=0; int32_t pCount=0;
+    read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
+    sprintf_s(b,sizeof(b),"players count=%d arr=0x%llX\n",pCount,(unsigned long long)pArr); stg(b);
+    // array data starts at +0x20 ; entry{hash,next,key,val} size16
+    uintptr_t pEntries=pArr+0x20;
     int playerIds[64]; int np=0;
-    for(int i=0;i<pCount && np<64;i++){
+    for(int i=0;i<64;i++){
         int hash=0,next=0,key=0,val=0;
         uintptr_t e=pEntries+ (uintptr_t)i*16;
         read8(e,&hash,4); read8(e+4,&next,4); read8(e+8,&key,4); read8(e+12,&val,4);
-        if(hash<0){ /* tombstone */ }
-        playerIds[np]=val; np++;
+        if(hash<0) continue;               // free/tombstone slot (hash==-1)
+        if(next==-1) playerIds[np++]=val;  // live entry
+        if(np>64) break;
         sprintf_s(b,sizeof(b),"  player[%d] ref=%d networkId=%d\n",np-1,key,val); stg(b);
     }
 
     // resolver: iterate _metaLookup, find metas whose header Id matches a player networkId,
     // and read TRSP position from the raw header.
     if(!like_dict(ml)){ stg("metaLookup not dict-like\n"); return 1; }
-    uintptr_t mEntries=0; int32_t mCount=0;
-    read8(ml+0x18,&mEntries,8); read8(ml+0x20,&mCount,4);
-    sprintf_s(b,sizeof(b),"metaLookup count=%d entries=0x%llX\n",mCount,(unsigned long long)mEntries); stg(b);
+    uintptr_t mArr=0; int32_t mCount=0;
+    read8(ml+0x18,&mArr,8); read8(ml+0x20,&mCount,4);
+    sprintf_s(b,sizeof(b),"metaLookup count=%d arr=0x%llX\n",mCount,(unsigned long long)mArr); stg(b);
+    uintptr_t mEntries=mArr+0x20;
     if(mCount>131072) mCount=131072;
 
     int found=0;
     for(int i=0;i<mCount;i++){
-        int hash=0; uintptr_t meta=0;
-        uintptr_t e=mEntries+(uintptr_t)i*24;   // Entry{hash,next,key(8),value(8)}=24
+        int hash=0; intptr_t key=0; uintptr_t meta=0;
+        uintptr_t e=mEntries+(uintptr_t)i*24;   // Entry{hash(4),next(4),key(8),value(8)}=24
         read8(e,&hash,4);
         if(hash<0) continue;
-        read8(e+12,&meta,8);
+        intptr_t nxt=0; read8(e+4,&nxt,4);
+        if(nxt==-1) continue;                    // not live
+        read8(e+8,&key,8); read8(e+16,&meta,8);  // key=NetworkId(8), value=pointer(8)
         if(meta<0x10000 || (meta&7)) continue;
         // meta._renderOrReceived +0x28 -> snapshot obj, snapshot._ptr +0x28 -> raw
         uintptr_t snap=0; read8(meta+0x28,&snap,8);
@@ -139,15 +143,10 @@ static DWORD WINAPI EspThread(LPVOID){
         if(rawp<0x10000) continue;
         int id=0; read8(rawp,&id,4);
         int flags=0; read8(rawp+24,&flags,4);
-        // only report player objects
-        bool isPlayer=false; int pli=-1;
+        bool isPlayer=false;
         for(int pi=0; pi<np; pi++){
-            int pv=playerIds[pi];
-            // player networkId matches
-            if((pv!=0 && id==pv)){ isPlayer=true; pli=pi; break; }
+            if(playerIds[pi]!=0 && id==playerIds[pi]){ isPlayer=true; break; }
         }
-        (void)pli;
-        if(!isPlayer) continue;
         // TRSP: only if HasMainNetworkTRSP flag(8)
         float x=0,y=0,z=0;
         if(flags & 8){
@@ -155,12 +154,10 @@ static DWORD WINAPI EspThread(LPVOID){
             memcpy(&y, (const unsigned char*)rawp+92, 4);
             memcpy(&z, (const unsigned char*)rawp+96, 4);
         }
-        int rw=0; read8(rawp+4,&rw,2);
-        int bcnt=0; read8(rawp+6,&bcnt,2);
         int stateAuth=0; read8(rawp+32,&stateAuth,4);
-        sprintf_s(b,sizeof(b),"  OBJ id=%d flags=%02X trsp=%d pos=(%.1f,%.1f,%.1f) stateAuth=%d\n",
-            id,flags,(flags&8)?1:0,x,y,z,stateAuth); stg(b);
-        if(++found>192) break;
+        sprintf_s(b,sizeof(b),"  OBJ id=%d key=%lld %s flags=%02X trsp=%d pos=(%.1f,%.1f,%.1f) stateAuth=%d\n",
+            id,(long long)key,isPlayer?"<PLAYER>":"",flags,(flags&8)?1:0,x,y,z,stateAuth); stg(b);
+        if(++found>200) break;
     }
     sprintf_s(b,sizeof(b),"done found=%d\n",found); stg(b);
     return 0;
