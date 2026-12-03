@@ -1,10 +1,8 @@
-// pg2esp.cpp - FULLY-EXTERNAL enemy position reader.
-// stride confirmed: metaDict Entry{hash,next,key(NetworkId=int),value(ptr)}=24, value@+16.
-//   NetworkObjectMeta._renderOrReceived(+0x28) = NetworkObjectHeaderSnapshot
-//     snapshot._ptr(+0x28) -> raw ; header=20 words(80B) ; main TRSP right after:
-//     NetworkTRSPData{Parent@0,Position@8(3 floats),...} => pos at raw+80+8 = raw+88
-// Read-only, no runtime calls. Safe backbone (same as pg2static).
-// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll /link user32.lib
+// pg2esp.cpp - FULLY-EXTERNAL enemy position reader (META DUMP diagnostic).
+// Dumps the player's NetworkObjectMeta raw bytes and probes every qword slot for a
+// NetworkObjectHeaderSnapshot (an obj whose +0x28 reads as a pointer into a header
+// whose +0x00 == the networkId). Then we'll know the right offset to read the TRSP.
+// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -29,7 +27,6 @@ static bool like_list(uintptr_t obj){
     if(read8(obj+0x18,&sz,4) && read8(obj+0x10,&its,8)) return sz>=0&&sz<65536&&its>0x10000&&!(its&7);
     return false;
 }
-static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 
 static DWORD WINAPI EspThread(LPVOID){
     clr();
@@ -75,29 +72,28 @@ static DWORD WINAPI EspThread(LPVOID){
     if(!sim){ stg("no simulation\n"); return 1; }
     char b[320];
 
-    // player ids
     uintptr_t pld=0; read8(sim+0x170,&pld,8);
     uintptr_t pArr=0; int32_t pCount=0;
     read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
     int playerIds[16]={0}; int np=0;
-    for(int i=0;i<16;i++){
+    for(int i=0;i<pCount && i<16;i++){
         int hash=0,next=0,key=0,val=0;
         uintptr_t e=pArr+0x20+(uintptr_t)i*16;
         read8(e,&hash,4); read8(e+4,&next,4); read8(e+8,&key,4); read8(e+12,&val,4);
         if(hash<0) continue;
         if(val!=0){ playerIds[np++]=val; sprintf_s(b,sizeof(b),"player[%d] ref=%d id=%d\n",np-1,key,val); stg(b); }
     }
-    sprintf_s(b,sizeof(b),"players live=%d\n",np); stg(b);
+    sprintf_s(b,sizeof(b),"players live=%d count=%d\n",np,pCount); stg(b);
 
-    // metas: stride24, value@+16
     uintptr_t ml=0; read8(sim+0x168,&ml,8);
     uintptr_t mArr=0; int32_t mCount=0;
     read8(ml+0x18,&mArr,8); read8(ml+0x20,&mCount,4);
     sprintf_s(b,sizeof(b),"metaLookup count=%d arr=0x%llX\n",mCount,(unsigned long long)mArr); stg(b);
     if(mCount>8192) mCount=8192;
 
-    int reported=0;
-    for(int i=0;i<mCount && reported<200;i++){
+    // collect metas for the players
+    uintptr_t metas[8]={0}; int nm=0;
+    for(int i=0;i<mCount && nm<8;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
         uintptr_t e=mArr+0x20+(uintptr_t)i*24;
         read8(e,&hash,4);
@@ -106,35 +102,41 @@ static DWORD WINAPI EspThread(LPVOID){
         if(nxt==-1) continue;
         read8(e+8,&key,8); read8(e+16,&meta,8);
         if(meta<0x10000||(meta&7)) continue;
-        // meta -> raw header
-        uintptr_t snap=0; read8(meta+0x28,&snap,8);
-        uintptr_t rawp=0;
-        if(snap>=0x10000) read8(snap+0x28,&rawp,8);
-        int id=0,flags=0,wc=0,bc=0;
-        if(snap>=0x10000 && rawp>=0x10000){
-            read8(rawp,&id,4); read8(rawp+4,&wc,2); read8(rawp+6,&bc,2); read8(rawp+24,&flags,4);
-        }
-        (void)id; (void)wc; (void)bc; (void)key; (void)hash; (void)nxt;
-        bool isP=false;
-        for(int pi=0;pi<np;pi++) if(playerIds[pi]!=(int)key){} else {isP=true;break;}
-        if(!isP) continue;
-        // read candidate position floats
-        float p0[3]={0,0,0}, pA[3]={0,0,0}, pB[3]={0,0,0};
-        if(rawp>=0x10000){
-            memcpy(p0,&((const unsigned char*)rawp)[88],12);
-            memcpy(pA,&((const unsigned char*)rawp)[0x80],12); // alt: raw+128
-            memcpy(pB,&((const unsigned char*)rawp)[0x20],12); // alt: raw+32
-        }
-        bool saneA = flags&8;   // has main TRSP
-        // prefer TRSP at +88 (post-header) ; fall back to +0x80 family if non-finite
-        float*use=p0;
-        if(!(live(use[0])&&live(use[1])&&live(use[2]))){ use=pA; if(!(live(use[0])&&live(use[1])&&live(use[2]))) use=pB; }
-        sprintf_s(b,sizeof(b),"OBJ id=%d key=%lld <PLAYER> flags=%X snap=0x%llX raw=0x%llX\n  posA(88)=(%.2f,%.2f,%.2f) posB(128)=(%.2f,%.2f,%.2f) posC(32)=(%.2f,%.2f,%.2f) sane=%d\n",
-            (int)key,(long long)key,flags,(unsigned long long)snap,(unsigned long long)rawp,
-            p0[0],p0[1],p0[2],pA[0],pA[1],pA[2],pB[0],pB[1],pB[2],(int)saneA); stg(b);
-        reported++;
+        for(int pi=0;pi<np;pi++){ if(playerIds[pi]==(int)key && meta){ metas[nm++]=meta; break; } }
     }
-    sprintf_s(b,sizeof(b),"done reported=%d\n",reported); stg(b);
+    sprintf_s(b,sizeof(b),"player metas=%d\n",nm); stg(b);
+
+    for(int mi=0; mi<nm; mi++){
+        uintptr_t meta=metas[mi];
+        unsigned char dump[0x110]={0};
+        read8(meta,dump,0x110);
+        sprintf_s(b,sizeof(b),"\n=== META 0x%llX dump ===\n",(unsigned long long)meta); stg(b);
+        for(int k=0;k<0x110;k++){ sprintf_s(b,sizeof(b),"%02X ",dump[k]); stg(b); if((k&15)==15) stg("\n"); }
+        stg("\n");
+        // probe each qword offset for a snapshot: obj whose +0x28 is a ptr to a header whose +0==id
+        int probeId=-1;
+        for(int pi=0;pi<np;pi++){ /* leave */ }
+        // find which player id corresponds (key not stored in meta; match by address later). dump raw.
+        stg("--- qword slots that look like pointers to object-or-header ---\n");
+        for(int off=0; off<0x108; off+=8){
+            uintptr_t v=0; memcpy(&v,dump+off,8);
+            if(v<0x10000||(v&7)) continue;
+            // try: v is object -> read v+0x28 as ptr, then raw+0 == some player id?
+            uintptr_t rawp=0; uintptr_t snap=0;
+            read8(v+0x28,&rawp,8);
+            int hid=0; if(rawp>=0x10000) read8(rawp,&hid,4);
+            bool isPlayerId=false;
+            for(int pi=0;pi<np;pi++) if(playerIds[pi]==hid) isPlayerId=true;
+            if(isPlayerId){
+                sprintf_s(b,sizeof(b),"  off=%03X v=0x%llX (obj) +0x28=>raw 0x%llX raw+0 id=%d <player>\n",
+                    off,(unsigned long long)v,(unsigned long long)rawp,hid); stg(b);
+            } else {
+                sprintf_s(b,sizeof(b),"  off=%03X v=0x%llX raw+0=%d\n",off,(unsigned long long)v,hid); stg(b);
+            }
+        }
+        stg("\n");
+    }
+    stg("done\n");
     return 0;
 }
 
