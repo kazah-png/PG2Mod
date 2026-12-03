@@ -164,6 +164,15 @@ static DWORD WINAPI EspThread(LPVOID){
     scan_matrices();
     if(!g_hasview || g_nproj==0){ sprintf_s(b,sizeof(b),"no matrices view=%d proj=%d\n",(int)g_hasview,g_nproj); stg(b); return 1; }
     sprintf_s(b,sizeof(b),"cam=(%.1f,%.1f,%.1f) projections=%d\n",g_campos[0],g_campos[1],g_campos[2],g_nproj); stg(b);
+    // debug: print the view and the first few projections
+    { float* v=g_view;
+      sprintf_s(b,sizeof(b),"VIEW: %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f\n",
+        v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15]); stg(b); }
+    for(int pi=0; pi<(g_nproj<8?g_nproj:8); pi++){
+      float* p=g_proj[pi];
+      sprintf_s(b,sizeof(b),"PROJ[%d]: m0=%.3f m5=%.3f m10=%.3f m11=%.3f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f\n",
+        pi,p[0],p[5],p[10],p[11],p[4],p[6],p[8],p[12],p[13],p[14],p[15],p[1]); stg(b);
+    }
 
     // player ids
     uintptr_t pld=0; read8(sim+0x170,&pld,8);
