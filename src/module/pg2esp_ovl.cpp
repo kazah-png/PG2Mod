@@ -181,13 +181,18 @@ static DWORD WINAPI OvlThread(LPVOID){
         g_w=g_sw; g_h=g_sh;
         ShowWindow(g_ovl,SW_SHOW); stg("overlay ok\n");
     }
-    DWORD lastTick=GetTickCount()<0?0:0;
+    DWORD lastLog=GetTickCount();
     while(g_run){
+        // message pump so the layered window actually displays
+        MSG msg;
+        while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
         scan_view();
         refresh_entities();
         if(g_hasview && g_ne>0 && g_ovl) draw_overlay();
-        if(GetAsyncKeyState(VK_END)&0x8000) break;
-        Sleep(16);
+        DWORD now=GetTickCount();
+        if(now-lastLog>3000){ char t[80]; sprintf(t,"tick view=%d ents=%d ovl=%d\n",(int)g_hasview,(int)g_ne,(g_ovl!=NULL)); stg(t); lastLog=now; }
+        if(g_ovl&&(GetAsyncKeyState(VK_END)&0x8000)) break;
+        Sleep(20);
     }
     if(g_ovl) DestroyWindow(g_ovl);
     stg("overlay stopped\n");
