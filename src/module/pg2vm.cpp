@@ -82,11 +82,11 @@ static DWORD WINAPI VmThread(LPVOID){
             unsigned char sig=(unsigned char)( (unsigned)(m[0]*1000) ^ (unsigned)(m[5]*1000) ^ (unsigned)(m[10]*1000) );
             if(sig!=first[i].sig){                     // changed -> live camera
                 stg("LIVE cam found. dump:\n");
-                wsprintfA(buf,"vm@0x%llX pos=(%.2f,%.2f,%.2f)\n",
+                sprintf_s(buf,sizeof(buf),"vm@0x%llX pos=(%.2f,%.2f,%.2f)\n",
                     (unsigned long long)first[i].addr,m[12],m[13],m[14]);
                 stg(buf);
                 // dump the full 16 floats for validation
-                wsprintfA(buf,"  M: %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f %.3f\n",
+                sprintf_s(buf,sizeof(buf),"  M: %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f %.3f\n",
                     m[0],m[1],m[2],m[3],m[4],m[5],m[6],m[7],m[8],m[9],m[10],m[11],m[12],m[13],m[14],m[15]);
                 stg(buf);
                 // append a few frames (camera moved between passes -> live)
@@ -94,7 +94,7 @@ static DWORD WINAPI VmThread(LPVOID){
                     Sleep(400);
                     float m2[16]; SIZE_T r2;
                     if(ReadProcessMemory(GetCurrentProcess(),(LPCVOID)first[i].addr,m2,sizeof(m2),&r2)&&r2==sizeof(m2)){
-                        wsprintfA(buf,"  frame pos=(%.2f,%.2f,%.2f)\n",m2[12],m2[13],m2[14]);
+                        sprintf_s(buf,sizeof(buf),"  frame pos=(%.2f,%.2f,%.2f)\n",m2[12],m2[13],m2[14]);
                         stg(buf);
                     }
                 }
@@ -103,7 +103,7 @@ static DWORD WINAPI VmThread(LPVOID){
         }
     }
     buf[0]=0;
-    wsprintfA(buf,"scan done. live candidates=%d\n",n2); stg(buf);
+    sprintf_s(buf,sizeof(buf),"scan done. live candidates=%d\n",n2); stg(buf);
     return 0;
 }
 
