@@ -187,17 +187,15 @@ static LRESULT CALLBACK ovl_wnd(HWND h,UINT m,WPARAM w,LPARAM l){
 static void draw_overlay(){
     if(!g_ovl) return;
     int w=g_sw,h=g_sh;
+    int rw=w/2, rh=h/2;                        // render at half-res, composite up (4x cheaper)
     HDC sdc=GetDC(NULL);                       // screen DC
     if(!g_memdc) g_memdc=CreateCompatibleDC(sdc);
-    if(!g_bits){
-        memset(&g_bi,0,sizeof(g_bi));
-        g_bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER); g_bi.bmiHeader.biWidth=w; g_bi.bmiHeader.biHeight=-h;
-        g_bi.bmiHeader.biPlanes=1; g_bi.bmiHeader.biBitCount=32; g_bi.bmiHeader.biCompression=BI_RGB;
-        g_membmp=CreateDIBSection(g_memdc,&g_bi,DIB_RGB_COLORS,&g_bits,NULL,0);
-        SelectObject(g_memdc,g_membmp);
+    if(!g_bits || g_bi.bmiHeader.biWidth!=rw){
+        if(g_bits){ memset(&g_bi,0,sizeof(g_bi)); g_bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER); g_bi.bmiHeader.biWidth=rw; g_bi.bmiHeader.biHeight=-rh; g_bi.bmiHeader.biPlanes=1; g_bi.bmiHeader.biBitCount=32; g_bi.bmiHeader.biCompression=BI_RGB; if(g_membmp)DeleteObject(g_membmp); g_membmp=CreateDIBSection(g_memdc,&g_bi,DIB_RGB_COLORS,&g_bits,NULL,0); SelectObject(g_memdc,g_membmp); }
+        else { memset(&g_bi,0,sizeof(g_bi)); g_bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER); g_bi.bmiHeader.biWidth=rw; g_bi.bmiHeader.biHeight=-rh; g_bi.bmiHeader.biPlanes=1; g_bi.bmiHeader.biBitCount=32; g_bi.bmiHeader.biCompression=BI_RGB; g_membmp=CreateDIBSection(g_memdc,&g_bi,DIB_RGB_COLORS,&g_bits,NULL,0); SelectObject(g_memdc,g_membmp); }
     }
     // clear all pixels to transparent (ARGB 0)
-    memset(g_bits,0,(size_t)w*h*4);
+    memset(g_bits,0,(size_t)rw*rh*4);
 
 
 
@@ -235,11 +233,11 @@ static void draw_overlay(){
             float top=hy<fy?hy:fy, bot=hy<fy?fy:hy;
             float hei=bot-top, wdth=hei*0.5f;
             if(hei<2.0f) hei=20.0f;
-            int left=(int)(hx-wdth*0.5f), right=(int)(hx+wdth*0.5f);
-            int t=(int)top, b=(int)bot;
+            int left=(int)((hx-wdth*0.5f)*0.5f), right=(int)((hx+wdth*0.5f)*0.5f);
+            int t=(int)(top*0.5f), b=(int)(bot*0.5f);
             drawn++;
-            for(int yy=t;yy<=b && yy<g_sh;yy++){ if(yy<0)continue; for(int xx=left;xx<=right && xx<g_sw;xx++){ if(xx<0)continue;
-                BYTE* px=(BYTE*)g_bits+((size_t)yy*g_sw+xx)*4;
+            for(int yy=t;yy<=b && yy<rh;yy++){ if(yy<0)continue; for(int xx=left;xx<=right && xx<rw;xx++){ if(xx<0)continue;
+                BYTE* px=(BYTE*)g_bits+((size_t)yy*rw+xx)*4;
                 if(yy==t||yy==b||xx==left||xx==right){ px[0]=0;px[1]=0;px[2]=255;px[3]=255; }
                 else { px[2]=255; px[3]=60; }  // faint fill
             }}
@@ -247,8 +245,8 @@ static void draw_overlay(){
     }
     // status HUD (always, proves render + live state). Write drawn count into the log once/s
     { static long lastD=0; if((InterlockedIncrement(&lastD)&7)==0){ char t[64]; sprintf(t,"drawn=%d\n",drawn); stg(t); }
-      for(int yy=0; yy<18 && yy<g_sh; yy++){ for(int xx=0; xx<24 && xx<g_sw; xx++){
-          BYTE* px=(BYTE*)g_bits+((size_t)yy*g_sw+xx)*4; px[0]=0;px[1]=255;px[2]=0;px[3]=200; } } }
+      for(int yy=0; yy<18 && yy<rh; yy++){ for(int xx=0; xx<24 && xx<rw; xx++){
+          BYTE* px=(BYTE*)g_bits+((size_t)yy*rw+xx)*4; px[0]=0;px[1]=255;px[2]=0;px[3]=200; } } }
     POINT pt={0,0}; SIZE sz={w,h}; POINT src={0,0};
     BLENDFUNCTION bf={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
     HDC wdc=GetDC(g_ovl);
