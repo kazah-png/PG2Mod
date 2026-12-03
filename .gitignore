@@ -43,8 +43,4 @@ config.bin
 **/.boot
 **/.probe
 **/.stage
-pg2cheat*
-pg2cam*
-pg2vm*
-pg2sdk*
 
