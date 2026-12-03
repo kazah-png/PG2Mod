@@ -21,6 +21,30 @@ ghidra_work/
 .DS_Store
 Thumbs.db
 
-# local config
+# local config / secrets
 config.bin
 *.ini
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# PG2Mod runtime diagnostic artifacts
+**/.sdk
+**/.dlog
+**/.done
+**/.sdkstage
+**/.classes
+**/.assemblies
+**/.cam
+**/.vm
+**/.cheatlive
+**/.boot
+**/.probe
+**/.stage
+pg2cheat*
+pg2cam*
+pg2vm*
+pg2sdk*
+
