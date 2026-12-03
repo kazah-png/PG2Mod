@@ -31,6 +31,9 @@ static bool like_list(uintptr_t obj){
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 
 static float g_view[16]; static bool g_hasview=false; static float g_campos[3];
+static float g_viewc[8][16]; static float g_camc[8][3]; static int g_nviewc=0;
+static int g_curview=0;
+static float g_bestfov=66.0f;
 static struct E{ int id; float x,y,z,w; } g_ents[256]; static int g_ne=0;
 static int g_sw=1920, g_sh=1080; static float g_fov=66.0f;
 static uintptr_t g_sim=0;
@@ -42,7 +45,8 @@ static void mul4(const float a[16],const float b[16],float o[16]){
 }
 
 static void scan_view(){
-    MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0; int found=0;
+    g_nviewc=0; g_hasview=false;
+    MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0;
     while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
         uintptr_t ok=(uintptr_t)mbi.BaseAddress;
         if(mbi.State==MEM_COMMIT && mbi.Protect==PAGE_READWRITE){
@@ -50,13 +54,12 @@ static void scan_view(){
             size_t sz=mbi.RegionSize; if(sz>16ULL*1024*1024) sz=16ULL*1024*1024;
             for(size_t i=0;i+64<sz;i+=16){
                 const float* m=(const float*)(pb+i);
-                if(!(m[15]==1.0f && m[13]>0.8f&&m[13]<12.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f)) continue;
+                if(!(m[15]==1.0f && m[13]>0.5f&&m[13]<20.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f)) continue;
                 float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
                 float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
                 float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
                 if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
-                    memcpy(g_view,m,64); g_campos[0]=m[12];g_campos[1]=m[13];g_campos[2]=m[14];
-                    g_hasview=true; found++; if(found>=2) return;
+                    if(g_nviewc<8){ memcpy(g_viewc[g_nviewc],m,64); g_camc[g_nviewc][0]=m[12];g_camc[g_nviewc][1]=m[13];g_camc[g_nviewc][2]=m[14]; g_nviewc++; }
                 }
             }
         }
@@ -64,6 +67,7 @@ static void scan_view(){
         base=ok+mbi.RegionSize;
         if(base>0x7FFFFFFF00000000ULL) break;
     }
+    if(g_nviewc>0){ memcpy(g_view,g_viewc[0],64); g_campos[0]=g_camc[0][0];g_campos[1]=g_camc[0][1];g_campos[2]=g_camc[0][2]; g_hasview=true; }
 }
 
 static void refresh_entities(){
@@ -147,6 +151,23 @@ static void draw_overlay(){
 
 
     int drawn=0;
+    // pick the best (view,fov): highest count of enemies in front of camera
+    if(g_hasview && g_ne>0){
+        float aspect=(float)g_sw/(float)g_sh;
+        int best=-1, bestN=-1;
+        for(int vi=0; vi<g_nviewc; vi++){
+            for(int fi=0; fi<9; fi++){
+                float fov=50.0f+fi*5.0f; // 50..90
+                float fr=fov*3.14159265f/180.0f, f=1.0f/tanf(fr*0.5f);
+                float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
+                float vp[16]; mul4(p,g_viewc[vi],vp);
+                int nfront=0;
+                for(int k=0;k<g_ne;k++){ float sx,sy; if(proj_p(vp,g_ents[k].x,g_ents[k].y,g_ents[k].z,sx,sy)) nfront++; }
+                if(nfront>bestN){ bestN=nfront; best=vi; g_bestfov=fov; memcpy(g_view,g_viewc[vi],64); g_campos[0]=g_camc[vi][0];g_campos[1]=g_camc[vi][1];g_campos[2]=g_camc[vi][2]; }
+            }
+        }
+        if(best>=0) g_fov=g_bestfov;
+    }
     if(g_hasview){
         float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
         float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
