@@ -121,6 +121,7 @@ static int proj_p(const float vp[16], float x,float y,float z,float&sx,float&sy)
 
 static HWND g_ovl=NULL;
 static HDC g_memdc=NULL; static HBITMAP g_membmp=NULL; static void* g_bits=NULL;
+static int g_w=1920, g_h=1080;
 static LRESULT CALLBACK ovl_wnd(HWND h,UINT m,WPARAM w,LPARAM l){
     if(m==WM_PAINT){ PAINTSTRUCT ps; BeginPaint(h,&ps); EndPaint(h,&ps); return 0; }
     return DefWindowProcW(h,m,w,l);
@@ -128,16 +129,16 @@ static LRESULT CALLBACK ovl_wnd(HWND h,UINT m,WPARAM w,LPARAM l){
 
 static void draw_overlay(){
     if(!g_ovl) return;
-    RECT rc; GetClientRect(g_ovl,&rc);
-    int w=rc.right,h=rc.bottom;
+    int w=g_w,h=g_h;
     HDC sdc=GetDC(g_ovl);
     if(!g_memdc) g_memdc=CreateCompatibleDC(sdc);
     BITMAPINFO bi={0}; bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth=w; bi.bmiHeader.biHeight=-h;
-    bi.bmiHeader.biPlanes=1; bi.bmiHeader.biBitCount=32; bi.bmiHeader.biCompression=BI_RGB;
+    bi.bmiHeader.biPlanes=1; bi.bmiHeader.biBitCount=24; bi.bmiHeader.biCompression=BI_RGB;
     if(g_membmp) DeleteObject(g_membmp);
     g_membmp=CreateDIBSection(g_memdc,&bi,DIB_RGB_COLORS,&g_bits,NULL,0);
-    HGDIOBJ old=SelectObject(g_memdc,g_membmp);
-    memset(g_bits,0,(size_t)w*h*4);
+    HGDIOBJ old=(HGDIOBJ)SelectObject(g_memdc,g_membmp);
+    // clear to color-key (black = transparent)
+    memset(g_bits,0,(size_t)w*h*3);
     if(g_hasview){
         float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
         float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
@@ -153,16 +154,17 @@ static void draw_overlay(){
             float left=hx-wdth*0.5f, right=hx+wdth*0.5f;
             if(left>(float)g_sw-2||right<2||top>(float)g_sh-2||bot<2) continue;
             HBRUSH red=CreateSolidBrush(RGB(255,40,40));
-            HBRUSH fill=CreateSolidBrush(RGB(60,160,255));
             RECT br={(int)left,(int)top,(int)right,(int)bot};
             FrameRect(g_memdc,&br,red);
-            if(g_ents[i].w>=0){ char t[32]; sprintf(t,"%.0fm",g_ents[i].w); RECT tr={(int)left,(int)bot,(int)right,(int)bot+18}; DrawTextA(g_memdc,t,-1,&tr,DT_CENTER|DT_NOCLIP); }
-            DeleteObject(red); DeleteObject(fill);
+            if(g_ents[i].w>=0){ char t[32]; sprintf(t,"%.0fm",g_ents[i].w); SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(255,255,0)); RECT tr={(int)left,(int)bot,(int)right,(int)bot+18}; DrawTextA(g_memdc,t,-1,&tr,DT_CENTER|DT_NOCLIP); }
+            DeleteObject(red);
         }
     }
-    POINT pt={0,0}; SIZE sz={w,h};
-    BLENDFUNCTION bf={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-    UpdateLayeredWindow(g_ovl,sdc,NULL,&sz,g_memdc,&pt,0,&bf,ULW_ALPHA);
+    // HUD: always show detection status (proves overlay renders)
+    { char hud[64]; sprintf(hud,"PG2 ESP: view=%d ents=%d",(int)g_hasview,(int)g_ne);
+      SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(0,255,0)); RECT hr={20,20,600,50}; DrawTextA(g_memdc,hud,-1,&hr,DT_NOCLIP); }
+    // blit via BitBlt into the color-keyed layered window
+    BitBlt(sdc,0,0,w,h,g_memdc,0,0,SRCCOPY);
     ReleaseDC(g_ovl,sdc);
     SelectObject(g_memdc,old);
 }
@@ -174,7 +176,11 @@ static DWORD WINAPI OvlThread(LPVOID){
     RegisterClassExW(&wc);
     g_ovl=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,L"PG2EspOvl",L"PG2 ESP",
         WS_POPUP,0,0,g_sw,g_sh,NULL,NULL,GetModuleHandle(NULL),NULL);
-    if(g_ovl){ SetLayeredWindowAttributes(g_ovl,0,255,LWA_ALPHA); ShowWindow(g_ovl,SW_SHOW); stg("overlay ok\n"); }
+    if(g_ovl){
+        SetLayeredWindowAttributes(g_ovl,RGB(0,0,0),255,LWA_COLORKEY); // black = transparent
+        g_w=g_sw; g_h=g_sh;
+        ShowWindow(g_ovl,SW_SHOW); stg("overlay ok\n");
+    }
     DWORD lastTick=GetTickCount()<0?0:0;
     while(g_run){
         scan_view();
