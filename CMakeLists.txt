@@ -22,7 +22,7 @@ target_link_libraries(pg2sdk PRIVATE advapi32)
 set_target_properties(pg2sdk PROPERTIES PREFIX "" SUFFIX ".dll")
 
 # ---- external probes ----
-foreach(tool pg2read pg2scan pg2meta pg2live)
+foreach(tool pg2read pg2scan pg2meta pg2live pg2move)
   add_executable(${tool} src/tools/${tool}.cpp)
   target_link_libraries(${tool} PRIVATE psapi)
 endforeach()
