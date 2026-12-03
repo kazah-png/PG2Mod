@@ -1,15 +1,15 @@
-// pg2esp.cpp - FULLY-EXTERNAL enemy position reader (DIAGNOSTIC pass).
-// Walks the Fusion Simulation live:
-//   runner._simulation(+0x58) -> Simulation
-//   Simulation._playerDataLookup(+0x170) = Dictionary<PlayerRef, NetworkId>
-//   Simulation._metaLookup(+0x168)       = Dictionary<NetworkId, NetworkObjectMeta>
-// Read-only, no game writes. No runtime calls (safe backbone, same as pg2static).
-// This build DUMPS the metaDict raw entries to find the right key/value offsets.
-// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp.dll /link user32.lib
+// pg2esp.cpp - FULLY-EXTERNAL enemy position reader.
+// stride confirmed: metaDict Entry{hash,next,key(NetworkId=int),value(ptr)}=24, value@+16.
+//   NetworkObjectMeta._renderOrReceived(+0x28) = NetworkObjectHeaderSnapshot
+//     snapshot._ptr(+0x28) -> raw ; header=20 words(80B) ; main TRSP right after:
+//     NetworkTRSPData{Parent@0,Position@8(3 floats),...} => pos at raw+80+8 = raw+88
+// Read-only, no runtime calls. Safe backbone (same as pg2static).
+// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll /link user32.lib
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <math.h>
 
 static const char* LOG="C:\\pg2\\esp_log.txt";
 static void stg(const char* s){
@@ -29,6 +29,7 @@ static bool like_list(uintptr_t obj){
     if(read8(obj+0x18,&sz,4) && read8(obj+0x10,&its,8)) return sz>=0&&sz<65536&&its>0x10000&&!(its&7);
     return false;
 }
+static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 
 static DWORD WINAPI EspThread(LPVOID){
     clr();
@@ -72,9 +73,9 @@ static DWORD WINAPI EspThread(LPVOID){
     if(!runner){ stg("no runner\n"); return 1; }
     uintptr_t sim=0; read8(runner+0x58,&sim,8);
     if(!sim){ stg("no simulation\n"); return 1; }
-    char b[300];
+    char b[320];
 
-    // ---- player ids (works) ----
+    // player ids
     uintptr_t pld=0; read8(sim+0x170,&pld,8);
     uintptr_t pArr=0; int32_t pCount=0;
     read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
@@ -84,40 +85,56 @@ static DWORD WINAPI EspThread(LPVOID){
         uintptr_t e=pArr+0x20+(uintptr_t)i*16;
         read8(e,&hash,4); read8(e+4,&next,4); read8(e+8,&key,4); read8(e+12,&val,4);
         if(hash<0) continue;
-        if(next>=-1 && val!=0){ playerIds[np++]=val; sprintf_s(b,sizeof(b),"player[%d] ref=%d id=%d\n",np-1,key,val); stg(b); }
+        if(val!=0){ playerIds[np++]=val; sprintf_s(b,sizeof(b),"player[%d] ref=%d id=%d\n",np-1,key,val); stg(b); }
     }
     sprintf_s(b,sizeof(b),"players live=%d\n",np); stg(b);
 
-    // ---- meta dict: dump raw entries ----
+    // metas: stride24, value@+16
     uintptr_t ml=0; read8(sim+0x168,&ml,8);
     uintptr_t mArr=0; int32_t mCount=0;
     read8(ml+0x18,&mArr,8); read8(ml+0x20,&mCount,4);
     sprintf_s(b,sizeof(b),"metaLookup count=%d arr=0x%llX\n",mCount,(unsigned long long)mArr); stg(b);
-    if(mCount>4096) mCount=4096;
+    if(mCount>8192) mCount=8192;
 
-    // First: find the slot whose key (as int at +8) == a player id. Try entry stride 16/24/32.
-    int strides[3]={16,24,32};
-    for(int s=0;s<3;s++){ int stride=strides[s];
-        int hits=0;
-        for(int i=0;i<mCount && hits<8;i++){
-            int hash=0,next=0; intptr_t k8=0; uintptr_t v16=0,v24=0;
-            uintptr_t e=mArr+0x20+(uintptr_t)i*stride;
-            read8(e,&hash,4); read8(e+4,&next,4);
-            if(hash<0) continue;
-            read8(e+8,&k8,8);
-            read8(e+16,&v16,8);
-            if(stride>=24) read8(e+24,&v24,8);
-            int kid=(int)k8;
-            bool isP=false; for(int pi=0;pi<np;pi++) if(playerIds[pi]==kid) isP=true;
-            if(isP){
-                sprintf_s(b,sizeof(b),"  stride%02d [%d] h=%d n=%d key=0x%llX(int %d)  v@16=0x%llX v@24=0x%llX\n",
-                    stride,i,hash,next,(unsigned long long)k8,kid,(unsigned long long)v16,(unsigned long long)v24); stg(b);
-                hits++;
-            }
+    int reported=0;
+    for(int i=0;i<mCount && reported<200;i++){
+        int hash=0; intptr_t key=0; uintptr_t meta=0;
+        uintptr_t e=mArr+0x20+(uintptr_t)i*24;
+        read8(e,&hash,4);
+        if(hash<0) continue;
+        intptr_t nxt=0; read8(e+4,&nxt,4);
+        if(nxt==-1) continue;
+        read8(e+8,&key,8); read8(e+16,&meta,8);
+        if(meta<0x10000||(meta&7)) continue;
+        // meta -> raw header
+        uintptr_t snap=0; read8(meta+0x28,&snap,8);
+        uintptr_t rawp=0;
+        if(snap>=0x10000) read8(snap+0x28,&rawp,8);
+        int id=0,flags=0,wc=0,bc=0;
+        if(snap>=0x10000 && rawp>=0x10000){
+            read8(rawp,&id,4); read8(rawp+4,&wc,2); read8(rawp+6,&bc,2); read8(rawp+24,&flags,4);
         }
-        sprintf_s(b,sizeof(b),"  stride%02d player-key hits=%d\n",stride,hits); stg(b);
+        (void)id; (void)wc; (void)bc; (void)key; (void)hash; (void)nxt;
+        bool isP=false;
+        for(int pi=0;pi<np;pi++) if(playerIds[pi]!=(int)key){} else {isP=true;break;}
+        if(!isP) continue;
+        // read candidate position floats
+        float p0[3]={0,0,0}, pA[3]={0,0,0}, pB[3]={0,0,0};
+        if(rawp>=0x10000){
+            memcpy(p0,&((const unsigned char*)rawp)[88],12);
+            memcpy(pA,&((const unsigned char*)rawp)[0x80],12); // alt: raw+128
+            memcpy(pB,&((const unsigned char*)rawp)[0x20],12); // alt: raw+32
+        }
+        bool saneA = flags&8;   // has main TRSP
+        // prefer TRSP at +88 (post-header) ; fall back to +0x80 family if non-finite
+        float*use=p0;
+        if(!(live(use[0])&&live(use[1])&&live(use[2]))){ use=pA; if(!(live(use[0])&&live(use[1])&&live(use[2]))) use=pB; }
+        sprintf_s(b,sizeof(b),"OBJ id=%d key=%lld <PLAYER> flags=%X snap=0x%llX raw=0x%llX\n  posA(88)=(%.2f,%.2f,%.2f) posB(128)=(%.2f,%.2f,%.2f) posC(32)=(%.2f,%.2f,%.2f) sane=%d\n",
+            (int)key,(long long)key,flags,(unsigned long long)snap,(unsigned long long)rawp,
+            p0[0],p0[1],p0[2],pA[0],pA[1],pA[2],pB[0],pB[1],pB[2],(int)saneA); stg(b);
+        reported++;
     }
-    stg("done\n");
+    sprintf_s(b,sizeof(b),"done reported=%d\n",reported); stg(b);
     return 0;
 }
 
