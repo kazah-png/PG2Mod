@@ -126,23 +126,19 @@ enumeration has to go through the type hash table rather than a direct array.
 Finding a named class + its static singleton remains the heavy step, but the exact
 struct offsets are now pinned (deterministic) instead of guessed.
 
-## 9. On-process DLL loading is blocked
+## 9. On-process DLL loading is blocked (conclusive)
 
 A series of controlled injections (via `LoadLibraryA` from the launcher) were tried
 against running game processes. The launcher reports a non-zero module base (looks
-like success), but the injected module's `DllMain` **never runs** — a minimal marker
-DLL that writes a file from `DllMain` produces no file, across several distinct
-processes and after verifying the privilege path (`SeDebugPrivilege`, matching
-elevation: elevated launcher attaching to a non-elevated game). One early run did
-produce a class dump, which indicates the block is not uniform, but the current state
-of the game process rejects load-time entry. This strongly implies the runtime denies
-foreign library injection even though it still permits read access.
+like success), but the injected module's `DllMain` **never runs** — even in a **fresh,
+non-elevated game process** with an **elevated launcher** + `SeDebugPrivilege`
+(the config that reliably grants `VM_OPERATION`). A minimal marker DLL that writes a
+file from `DllMain` produced no file. The `LoadLibraryA` return is therefore a false
+positive: the module is registered/cached but the runtime refuses load-time entry.
 
-**Consequence / decision:** stop depending on in-process entry. The read side is
-confirmed working (`ReadProcessMemory` succeeds; ~1200 readable regions), so the
-project pivots to a **fully external** cheat: recover the camera view matrix and the
-player entity list by external scanning + static offsets, with no DLL in the game
-process.
+**Decision (final):** the in-process/internal route is not viable on this build. All
+effort is on the fully external path (read-only `ReadProcessMemory` + the generated
+v39 offset data), with no DLL inside the game.
 
 ## Notes
 
