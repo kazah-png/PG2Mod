@@ -241,8 +241,8 @@ static DWORD WINAPI EspThread(LPVOID){
     // FOV values and pick the one that spreads entities with plausible screen distances.
     float aspect=(float)sw/(float)sh;
     int bestP=-1; float bestScoreV=1e18f; float bestVp[16]; int bestOn=0;
-    int fovs[17]; for(int f=0;f<17;f++) fovs[f]=55+(f*5); // 55..135
-    for(int fi=0;fi<17;fi++){
+    int fovs[9]; for(int f=0;f<9;f++) fovs[f]=60+(f*5); // 60..100
+    for(int fi=0;fi<9;fi++){
         float frad=fovs[fi]*3.14159265f/180.0f;
         float f=1.0f/tanf(frad*0.5f);
         float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0.0f;
@@ -253,9 +253,8 @@ static DWORD WINAPI EspThread(LPVOID){
         float*cs[2]={cand,cand2};
         for(int cc=0;cc<2;cc++){
             float cent=0; int on=score_proj(cs[cc],sw,sh,ents,ne,&cent);
-            // reject degenerate center-cluster (<30px spread on many). Prefer onscreen with
-            // healthy spread; composite score = on*1000 + max(0,cent). Higher better.
-            float comp=(float)on*1000.0f + (cent>0?cent:0.0f);
+            // prefer max onscreen; tie-break by healthy spread. on*100 + spread.
+            float comp=(float)on*100.0f + (cent>0?cent:0.0f);
             if(comp>bestScoreV || (bestOn==0 && comp>0)){
                 bestOn=on; bestScoreV=comp; bestP=fovs[fi]+cc; memcpy(bestVp,cs[cc],64);
             }
