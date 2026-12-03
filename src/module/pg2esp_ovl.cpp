@@ -317,8 +317,9 @@ static DWORD WINAPI OvlThread(LPVOID){
         SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         ShowWindow(g_ovl,SW_SHOW); stg("overlay ok\n");
     }
-    DWORD lastLog=GetTickCount();
-    while(g_run){
+    DWORD lastLog=GetTickCount(); int faults=0;
+    while(g_run && faults<12){ // SEH guard: a page fault here must never crash the game
+        __try {
         MSG msg;
         while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
         SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
@@ -338,6 +339,11 @@ static DWORD WINAPI OvlThread(LPVOID){
         if(now-lastLog>2500){ char t[96]; sprintf(t,"tick vpfull=%d view=%d ents=%d ovl=%d fov=%.0f\n",g_nvpfull,(int)g_hasview,(int)g_ne,(g_ovl!=NULL),g_bestfov); stg(t); lastLog=now; }
         if((GetAsyncKeyState(VK_END)&0x8000)||(GetAsyncKeyState(VK_ESCAPE)&0x8000)) break;
         Sleep(20);
+        }/*__try*/ __except(EXCEPTION_EXECUTE_HANDLER){
+            unsigned long long code=(unsigned long long)(GetExceptionCode());
+            char c[96]; sprintf(c,"FAULT code=0x%llX faults=%d\n",code,(int)(faults+1)); stg(c);
+            faults++; Sleep(50);
+        }
     }
     if(g_ovl) DestroyWindow(g_ovl);
     stg("overlay stopped\n");
