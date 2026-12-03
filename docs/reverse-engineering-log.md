@@ -214,3 +214,29 @@ So code is mapped into the process but the execution vector (the OBS Present hoo
 injector uses for AC-safety) is incompatible with this title. Next step if pursued:
 modify the orelia injector/shellcode to execute the payload via a direct kernel
 thread (bypassing the Present gate), which is a substantial build.
+
+## 14. Option 1 — kernel remote-thread driver (implemented, blocked on build tooling)
+
+With the OBS-Present execution vector confirmed incompatible with PG2 (D3D11, but
+`Present` never fires through the orelia hook slot), option 1 was pursued: add a
+**remote user-thread** primitive to the kernel manual-map driver (`orelia-ioctl`)
+so the payload runs via `RtlCreateUserThread` instead of the OBS hook.
+
+The vulnerable driver `orelia-ioctl.sys` is **unsigned and mapped at runtime** by
+`orelia-mapper`, so it can be recompiled with added code and mapped identically.
+
+All driver-side edits are done and reviewed line-by-line:
+
+- `core/user/user.h` — added `create_thread` to `e_command_type`.
+- `core/nt/symbols/symbols.hxx` — added `nt::rtl_create_user_thread` (resolved from
+  `ntoskrnl` by the existing export-table walker, same pattern as `zw_open_process`).
+- `device/handler/thr/thr.hxx` — new handler: `RtlCreateUserThread(process, ...,
+  start_address, start_parameter, ...)` (attach is internal to the routine).
+- `impl/includes.h` — include the new handler.
+- `device/controller/controller.hxx` — dispatch `case create_thread`.
+
+**Status / blocker:** the machine has the Windows **SDK** (10.0.22621 headers/libs)
+but **not the driver build toolset** `WindowsKernelModeDriver10.0` (no
+`Windows Kits/10/build`), so the `.sys` cannot be rebuilt yet (MSB8020). Next step:
+install the WDK driver build toolset, rebuild the driver, wire the user-side
+injector to issue the `create_thread` command, then the (risky) live test.
