@@ -33,7 +33,7 @@ static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 static float g_view[16]; static bool g_hasview=false; static float g_campos[3];
 static float g_viewc[8][16]; static float g_camc[8][3]; static uintptr_t g_camaddr[8]; static int g_nviewc=0;
 static int g_curview=0;
-static float g_bestfov=66.0f;
+static float g_bestfov=66.0f; static int g_bestvi=0; static int g_bestcc=0;
 static struct E{ int id; float x,y,z,w; } g_ents[256]; static int g_ne=0;
 static int g_sw=1920, g_sh=1080; static float g_fov=66.0f;
 static uintptr_t g_sim=0; static uintptr_t g_runner=0;
@@ -168,7 +168,7 @@ static void calibrate_vp(float* out_vp){
             for(int cc=0; cc<2; cc++){
                 float cent=0; int on=score_proj(cs[cc],g_ents,g_ne,&cent);
                 float comp=(float)on*100.0f + (cent>0?cent:0.0f);
-                if(comp>bestScore || (bestOn==0 && comp>0)){ bestOn=on; bestScore=comp; did=true; memcpy(out_vp,cs[cc],64); g_bestfov=fov; }
+                if(comp>bestScore || (bestOn==0 && comp>0)){ bestOn=on; bestScore=comp; did=true; memcpy(out_vp,cs[cc],64); g_bestfov=fov; g_bestvi=vi; g_bestcc=cc; }
             }
         }
     }
@@ -202,14 +202,20 @@ static void draw_overlay(){
 
 
     int drawn=0;
-    float vp[16]; static float s_vp[16]; static DWORD s_lastCal=0; static bool s_havevp=false;
-    if(s_havevp) memcpy(vp,s_vp,64); else memcpy(vp,g_view,64);
-    // recalibrate at ~8Hz; between those re-use the last good vp (huge cost saver)
-    if(g_hasview && g_ne>0 && (GetTickCount()-s_lastCal>125)){
-        float tmp[16]; memcpy(tmp,vp,64);
-        calibrate_vp(tmp);
-        memcpy(s_vp,tmp,64); s_havevp=true; s_lastCal=GetTickCount();
+    float vp[16];
+    static DWORD s_lastCal=0; static bool s_havep=false; static float s_pfov=66.0f;
+    // re-pick (view,comp,fov) at ~8Hz; between re-picks rebuild vp every frame with the
+    // freshest camera from that chosen view index so boxes track the live camera.
+    if(g_hasview && g_ne>0 && (!s_havep || GetTickCount()-s_lastCal>125)){
+        float tmp[16]; memcpy(tmp,g_view,64); calibrate_vp(tmp); s_havep=true; s_lastCal=GetTickCount(); s_pfov=g_bestfov;
     }
+    // compose vp every frame from the current (chosen) view buffer and saved fov/order
+    if(g_hasview && s_havep && g_nviewc>0){
+        float aspect=(float)g_sw/(float)g_sh; float frad=s_pfov*3.14159265f/180.0f; float f=1.0f/tanf(frad*0.5f);
+        float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0.0f;
+        int vi = g_bestvi<g_nviewc? g_bestvi : 0; const float* V = g_viewc[vi];
+        float a[16],b[16]; mul4(p,V,a); mul4(V,p,b); memcpy(vp, g_bestcc? b:a, 64);
+    } else memcpy(vp,g_view,64);
     int local=-1; float bd=1e18f; for(int i=0;i<g_ne;i++) if(g_ents[i].w>=0&&g_ents[i].w<bd){bd=g_ents[i].w;local=i;}
     if(g_hasview){
 
@@ -305,7 +311,7 @@ static DWORD WINAPI OvlThread(LPVOID){
         MSG msg;
         while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){ TranslateMessage(&msg); DispatchMessageW(&msg); }
         SetWindowPos(g_ovl,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        if(g_nviewc<=0) scan_view(); else refresh_view_cheap(); // cheap by default, full scan only on miss
+        scan_view();   // fresh camera every frame - cached transforms are static and freeze the boxes
         refresh_entities();
         // if no sim or no entities this pass and it's been a while, re-locate the sim
         // (survives map/round changes where the runner is recreated)
