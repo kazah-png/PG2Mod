@@ -1,7 +1,6 @@
-// pg2esp.cpp - scan ALL Instance objects' NetworkedBehaviours for a player-like
-// position (y ~ 1..20). Players are logical (no inst); avatars are real objects with
-// NetworkTransform in behaviours. Report every instance that yields a plausible pos.
-// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
+// pg2esp.cpp - combine camera (view-matrix scan) + entity positions from behaviour scan.
+// Marks the local player (position closest to camera) vs enemies. Read-only, no calls.
+// MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll /link user32.lib
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -27,6 +26,33 @@ static bool like_list(uintptr_t obj){
     return false;
 }
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
+static bool finitea(float f){ return f==f && f>-1e9f&&f<1e9f; }
+
+// find camera position via view-projection walk
+static bool find_cam(float out[3]){
+    MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0;
+    while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
+        uintptr_t ok=(uintptr_t)mbi.BaseAddress; DWORD prot=mbi.Protect&0xFF;
+        bool g=(mbi.Protect&PAGE_GUARD)||prot==PAGE_NOACCESS;
+        if(mbi.State==MEM_COMMIT && prot!=0 && !g){
+            bool rw=(prot==PAGE_READWRITE||prot==PAGE_READONLY||prot==PAGE_EXECUTE_READWRITE||prot==PAGE_EXECUTE_READ);
+            if(rw){ const unsigned char*p=(const unsigned char*)ok; size_t sz=mbi.RegionSize; if(sz>64ULL*1024*1024)sz=64ULL*1024*1024;
+                for(size_t i=0;i+64<sz;i+=16){ const float*m=(const float*)(p+i);
+                    if(finitea(m[12])&&finitea(m[13])&&finitea(m[14])){
+                        float len=m[12]*m[12]+m[13]*m[13]+m[14]*m[14];
+                        if(len>25&&len<1e9f){
+                            float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
+                            float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
+                            float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
+                            if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)){
+                                if(m[13]>0&&m[13]<20){ out[0]=m[12];out[1]=m[13];out[2]=m[14]; return true; }
+                            } } } }
+            }
+        }
+        if(!mbi.RegionSize) break; base=ok+mbi.RegionSize; if(base>0x7FFFFFFF00000000ULL)break;
+    }
+    return false;
+}
 
 static DWORD WINAPI EspThread(LPVOID){
     clr();
@@ -62,15 +88,10 @@ static DWORD WINAPI EspThread(LPVOID){
         if(!sim) Sleep(250);
     }
     if(!sim){ stg("no runner\n"); return 1; }
-    sprintf_s(b,sizeof(b),"runner=0x%llX sim=0x%llX\n",(unsigned long long)runner,(unsigned long long)sim); stg(b);
 
-    // player ids (to tag)
-    uintptr_t pld=0; read8(sim+0x170,&pld,8);
-    uintptr_t pArr=0; int32_t pCount=0;
-    read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
-    int playerIds[16]={0}; int np=0;
-    for(int i=0;i<pCount && i<16;i++){ int hash=0,next=0,key=0,val=0; uintptr_t e=pArr+0x20+(uintptr_t)i*16; read8(e,&hash,4); read8(e+4,&next,4); read8(e+8,&key,4); read8(e+12,&val,4); if(hash<0)continue; if(val!=0){ playerIds[np++]=val; } }
-    sprintf_s(b,sizeof(b),"players=%d (%d %d %d)\n",np,playerIds[0],playerIds[1],playerIds[2]); stg(b);
+    // camera
+    float cam[3]={0,0,0}; bool hc=find_cam(cam);
+    sprintf_s(b,sizeof(b),"cam=%s (%.2f,%.2f,%.2f)\n",hc?"yes":"no",cam[0],cam[1],cam[2]); stg(b);
 
     uintptr_t ml=0; read8(sim+0x168,&ml,8);
     uintptr_t mArr=0; int32_t mCount=0;
@@ -78,8 +99,9 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"metaLookup count=%d\n",mCount); stg(b);
     if(mCount>32768) mCount=32768;
 
-    int hits=0;
-    for(int i=0;i<mCount;i++){
+    struct E { int id; float x,y,z,w; };
+    E ents[256]; int ne=0;
+    for(int i=0;i<mCount && ne<256;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
         uintptr_t e=mArr+0x20+(uintptr_t)i*24;
         read8(e,&hash,4);
@@ -88,13 +110,11 @@ static DWORD WINAPI EspThread(LPVOID){
         if(nxt==-1) continue;
         read8(e+8,&key,8); read8(e+16,&meta,8);
         if(meta<0x10000||(meta&7)) continue;
-        bool isPl=false; for(int pi=0;pi<np;pi++) if(playerIds[pi]==(int)key) isPl=true;
         uintptr_t inst=0; read8(meta+0xF0,&inst,8);
         if(inst<0x10000||(inst&7)) continue;
         uintptr_t bArr=0; read8(inst+0x70,&bArr,8);
         int bLen=0; if(bArr>=0x10000) read8(bArr+0x18,&bLen,4); if(bLen<0||bLen>64)bLen=0;
-        // scan each behaviour for a plausible world pos
-        float best[3]={0,0,0}; int bestOff=-1, bestBi=-1, bestScore=0;
+        float best[3]={0,0,0}; int bestScore=0;
         for(int bi=0; bi<bLen; bi++){
             uintptr_t bev=0; read8(bArr+0x20+(uintptr_t)bi*8,&bev,8);
             if(bev<0x10000||(bev&7)) continue;
@@ -105,24 +125,29 @@ static DWORD WINAPI EspThread(LPVOID){
                     if(f[1]>0.5f&&f[1]<60&&fabsf(f[0])<1e5f&&fabsf(f[2])<1e5f){
                         float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
                         if(d2>2&&d2<1e6f){
-                            int sc=0;
-                            if(f[1]>2&&f[1]<20) sc+=100;
-                            if(fabsf(f[0])>2) sc++; if(fabsf(f[2])>2) sc++;
-                            if(sc>bestScore){ best[0]=f[0];best[1]=f[1];best[2]=f[2]; bestScore=sc; bestOff=o; bestBi=bi; }
+                            int sc=0; if(f[1]>2&&f[1]<20) sc+=100; if(fabsf(f[0])>2)sc++; if(fabsf(f[2])>2)sc++;
+                            if(sc>bestScore){ best[0]=f[0];best[1]=f[1];best[2]=f[2];bestScore=sc; }
                         }
                     }
                 }
             }
         }
-        if(bestScore>0){
-            char tag[16]="";
-            if(isPl) strcpy_s(tag,sizeof(tag),"<PLAY>");
-            sprintf_s(b,sizeof(b),"OBJ id=%d %s bLen=%d bi=%d boff=%03X pos=(%.2f,%.2f,%.2f) score=%d\n",
-                (int)key,tag,bLen,bestBi,bestOff,best[0],best[1],best[2],bestScore); stg(b);
-            if(++hits>200) break;
+        if(bestScore>=102){ // require real x&z (not just y)
+            ents[ne].id=(int)key; ents[ne].x=best[0]; ents[ne].y=best[1]; ents[ne].z=best[2];
+            if(hc){ float dx=best[0]-cam[0],dy=best[1]-cam[1],dz=best[2]-cam[2]; ents[ne].w=sqrtf(dx*dx+dy*dy+dz*dz); } else ents[ne].w=-1;
+            ne++;
         }
     }
-    sprintf_s(b,sizeof(b),"done hits=%d\n",hits); stg(b);
+    sprintf_s(b,sizeof(b),"entities=%d\n",ne); stg(b);
+    // find local = min distance to camera
+    int local=-1; float bestD=1e18f;
+    for(int i=0;i<ne;i++){ if(ents[i].w>=0 && ents[i].w<bestD){ bestD=ents[i].w; local=i; } }
+    for(int i=0;i<ne;i++){
+        const char*tag=(i==local)?" <LOCAL>":(ents[i].w<0?"":"");
+        if(!hc) tag="";
+        sprintf_s(b,sizeof(b),"  id=%d dist=%.1f pos=(%.1f,%.1f,%.1f)%s\n",ents[i].id,ents[i].w,ents[i].x,ents[i].y,ents[i].z,tag); stg(b);
+    }
+    stg("done\n");
     return 0;
 }
 
