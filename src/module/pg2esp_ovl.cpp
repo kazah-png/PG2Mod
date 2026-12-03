@@ -157,9 +157,14 @@ static void draw_overlay(){
             debugged=true; int di=(local==0)?1:0; if(di>=g_ne)di=0;
             float cx=vp[0]*g_ents[di].x+vp[4]*g_ents[di].y+vp[8]*g_ents[di].z+vp[12];
             float cw=vp[3]*g_ents[di].x+vp[7]*g_ents[di].y+vp[11]*g_ents[di].z+vp[15];
-            char t[200]; sprintf(t,"dbg: ent#%d pos=(%.1f,%.1f,%.1f) cx=%.2f cw=%.3f vp00=%.3f vp05=%.3f vp11=%.3f cam=(%.1f,%.1f,%.1f)\n",
-               di,g_ents[di].x,g_ents[di].y,g_ents[di].z,cx,cw,vp[0],vp[5],vp[11],g_campos[0],g_campos[1],g_campos[2]);
+            char t[300]; sprintf(t,"dbg: cam=(%.1f,%.1f,%.1f) FOV=%.1f vp=[%.3f %.3f %.3f %.3f|%.3f %.3f %.3f %.3f|%.3f %.3f %.3f %.3f|%.3f %.3f %.3f %.3f]\n",
+               g_campos[0],g_campos[1],g_campos[2],g_fov,
+               vp[0],vp[1],vp[2],vp[3],vp[4],vp[5],vp[6],vp[7],vp[8],vp[9],vp[10],vp[11],vp[12],vp[13],vp[14],vp[15]);
             stg(t);
+            for(int ei=0; ei<g_ne && ei<6; ei++){
+                float hx,hy,fx,fy; int ok1=proj_p(vp,g_ents[ei].x,g_ents[ei].y,g_ents[ei].z,hx,hy); int ok2=proj_p(vp,g_ents[ei].x,g_ents[ei].y-1.8f,g_ents[ei].z,fx,fy);
+                char tt[130]; sprintf(tt,"  ent#%d pos=(%.1f,%.1f,%.1f) proj=%d (%.0f,%.0f)",ei,g_ents[ei].x,g_ents[ei].y,g_ents[ei].z,ok1,hx,hy); stg(tt);
+            }
         }
         for(int i=0;i<g_ne;i++){
             if(i==local) continue;
