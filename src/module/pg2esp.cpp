@@ -120,14 +120,15 @@ static int proj_p(const float vp[16], float x,float y,float z,int sw,int sh,floa
 }
 
 struct E { int id; float x,y,z,w; };
-// score a projection by how many entities land truly inside the window
+// score: returns onscreen count; *cent = spread (stddev of center distances). Higher spread
+// = better use of screen (rejects degenerate center-cluster projections). Lower is worse.
 static int score_proj(const float vp[16], int sw,int sh,const E*ents,int ne,float*cent){
-    int on=0; float dsum=0;
+    int on=0; double dsum=0, dsum2=0;
     for(int i=0;i<ne;i++){
         float sx,sy,w; int r=proj_p(vp,ents[i].x,ents[i].y,ents[i].z,sw,sh,sx,sy,w);
-        if(r){ on++; dsum+=sqrtf((sx-sw*0.5f)*(sx-sw*0.5f)+(sy-sh*0.5f)*(sy-sh*0.5f)); }
+        if(r){ on++; double dd=sqrt((sx-sw*0.5)*(sx-sw*0.5)+(sy-sh*0.5)*(sy-sh*0.5)); dsum+=dd; dsum2+=dd*dd; }
     }
-    if(cent) *cent=on>0?dsum/on:0;
+    if(cent){ if(on>1){ double mean=dsum/on; *cent=(float)sqrt(dsum2/on-mean*mean); } else *cent=0; }
     return on;
 }
 
@@ -236,30 +237,32 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"entities=%d\n",ne); stg(b);
 
     int sw=GetSystemMetrics(SM_CXSCREEN), sh=GetSystemMetrics(SM_CYSCREEN);
-    // pick projection: for each candidate, compose with view; keep the one that puts
-    // the most entities truly inside the window, tie-broken by smallest center distance
+    // build a perspective projection from FOV and compose with the good view. Try many
+    // FOV values and pick the one that spreads entities with plausible screen distances.
+    float aspect=(float)sw/(float)sh;
     int bestP=-1; float bestScoreV=1e18f; float bestVp[16]; int bestOn=0;
-    for(int pi=0; pi<g_nproj; pi++){
-        const float*p=g_proj[pi];
-        bool full=(fabsf(p[12])>0.01f || fabsf(p[13])>0.01f || fabsf(p[14])>0.01f);
-        // try several conventions; keep the best one (direct VP, proj*view, view*proj, proj*viewT)
-        float cands[4][16]; int nc=0;
-        if(full){ memcpy(cands[nc++],p,64); }
-        else { mul4(p,g_view,cands[nc++]); }
-        mul4(p,g_view,cands[nc]); float* v2=cands[nc++];
-        mul4(g_view,p,cands[nc]); nc++;
-        // view transpose compose
-        float vt[16]; for(int r=0;r<4;r++)for(int c=0;c<4;c++) vt[r*4+c]=g_view[c*4+r];
-        float v3[16]; mul4(p,vt,v3); memcpy(cands[nc++],v3,16);
-        for(int k=0;k<nc;k++){
-            float cent=0; int on=score_proj(cands[k],sw,sh,ents,ne,&cent);
-            if(on>bestOn || (on==bestOn && cent<bestScoreV)){
-                bestP=pi; bestOn=on; bestScoreV=cent; memcpy(bestVp,cands[k],64);
+    int fovs[17]; for(int f=0;f<17;f++) fovs[f]=55+(f*5); // 55..135
+    for(int fi=0;fi<17;fi++){
+        float frad=fovs[fi]*3.14159265f/180.0f;
+        float f=1.0f/tanf(frad*0.5f);
+        float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0.0f;
+        // compose: view already maps world->cam(-z forward). proj maps cam->clip.
+        float cand[16]; mul4(p,g_view,cand);
+        // try view*proj too
+        float cand2[16]; mul4(g_view,p,cand2);
+        float*cs[2]={cand,cand2};
+        for(int cc=0;cc<2;cc++){
+            float cent=0; int on=score_proj(cs[cc],sw,sh,ents,ne,&cent);
+            // reject degenerate center-cluster (<30px spread on many). Prefer onscreen with
+            // healthy spread; composite score = on*1000 + max(0,cent). Higher better.
+            float comp=(float)on*1000.0f + (cent>0?cent:0.0f);
+            if(comp>bestScoreV || (bestOn==0 && comp>0)){
+                bestOn=on; bestScoreV=comp; bestP=fovs[fi]+cc; memcpy(bestVp,cs[cc],64);
             }
         }
     }
     if(bestP<0){ stg("no projection works\n"); return 1; }
-    sprintf_s(b,sizeof(b),"chose proj #%d onscreen=%d score=%.0f\n",bestP,bestOn,bestScoreV); stg(b);
+    sprintf_s(b,sizeof(b),"chose FOV%02d onscreen=%d score=%.0f\n",bestP,bestOn,bestScoreV); stg(b);
     // local = nearest
     int local=-1; float bestD=1e18f;
     for(int i=0;i<ne;i++){ if(ents[i].w<bestD){ bestD=ents[i].w; local=i; } }
