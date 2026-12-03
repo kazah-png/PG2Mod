@@ -1,13 +1,41 @@
 # PG2Mod
 
-A runtime toolchain for **Pixel Gun 2** (Unity IL2CPP, Steam). PG2Mod is an external
-launcher plus IL2CPP-aware analysis modules, built around the fact that the game
-**exports the IL2CPP introspection API** (`GameAssembly.dll`, 241 `il2cpp_*`
-functions) and validates gameplay server-side.
+A runtime toolchain and reverse-engineering framework for **Pixel Gun 2**
+(Unity IL2CPP via Fusion networking, Steam). PG2Mod builds a stable, read-only
+bridge into the game from the **inside** (in-process injection) and the **outside**
+(external memory probes), so each layer can be verified independently.
 
-> **Status: research / engineering project.** See `DISCLAIMER.md`. The repository is
-> public; it is maintained as an interoperability and reverse-engineering study of the
-> operator's own game files.
+> **Status:** research / interoperability / reverse-engineering study of the
+> operator's own game files. Gameplay is server-authoritative; the analysis surface
+> is client-side *information* (camera, world transforms, networked entities) and
+> the IL2CPP/Unity introspection API. See `DISCLAIMER.md`.
+
+---
+
+## What works today
+
+- **Stable in-process injection** — the launcher loads an internal module via
+  LoadLibrary; `DllMain` and managed-runtime calls run cleanly without destabilizing
+  the game.
+- **External IL2CPP static access** — the cheat framework auto-locates
+  `Il2CppClass::static_fields` (`@+0xB8` on this build) and reads static fields by
+  plain memory, with **no runtime calls and no render-thread stalls**.
+- **Game-thread IL2CPP bridge** — a D3D11 `Present` hook (buffered, one-step state
+  machine) runs il2cpp calls on the game's render thread and caches the result.
+- **Network-core reach** — the toolchain walks Fusion internals:
+  `NetworkRunner → _instances → session runner → Simulation`, and identifies the
+  fields that carry per-player data (`_players`, `_playerDataLookup`,
+  `PlayerSimulationData{Player,Object,Actor}`) and the camera view matrix.
+- **Camera / projection** — live camera view-matrix recovery (two-pass) both
+  externally and in-process.
+
+### Current status (frontier)
+
+The discovery layer is complete and stable and reaches the Fusion per-player
+dictionary. Extracting the final world position for a **rendered ESP** requires
+decoding the exact layout of Fusion's custom collection `Entry`/`PlayerSimulationData`
+records (motor-of-network internals). That precise mapping is the active research
+frontier tracked in [`docs/reverse-engineering-log.md`](docs/reverse-engineering-log.md).
 
 ---
 
@@ -17,102 +45,50 @@ functions) and validates gameplay server-side.
 .
 ├── CMakeLists.txt
 ├── src/
-│   ├── launcher/PG2Mod.cpp      # external launcher (locate/launch + load module)
-│   ├── module/
-│   │   ├── pg2hack.cpp          # IL2CPP class walker (class/field offsets)
-│   │   ├── pg2sdk.cpp           # IL2CPP SDK dumper (typed fields + sizes)
-│   │   ├── pg2sdk_reflect.cpp   # reflective-load entry (Win32-only, no CRT)
-│   │   ├── pg2dbg.cpp           # step-traced diagnostic dumper
-│   │   └── pg2mark.cpp          # minimal DllMain marker (injection test)
-│   ├── tools/
-│   │   ├── pg2read.cpp          # external memory-access probe
-│   │   ├── pg2scan.cpp          # runtime structure scanner
-│   │   ├── pg2meta.cpp          # CodeRegistration/codegen probe
-│   │   ├── pg2live.cpp          # live camera view-matrix scanner
-│   │   ├── pg2move.cpp          # read-only movement diff
-│   │   ├── pg2probe.cpp         # object-walk probe
-│   │   ├── pg2walk.cpp          # external object walk (domain→assemblies→images)
-│   │   └── pebytes.c            # PE byte reader at an RVA
-│   └── sdk/offsetprobe.cpp      # v39 il2cpp struct offset probe
-├── scripts/ghidra/il2cpp_find.py # headless helper for API-address recovery
-├── docs/
-│   ├── build.md
-│   └── reverse-engineering-log.md
-├── .github/ (issue/PR templates)
-├── CONTRIBUTING.md · CHANGELOG.md · SECURITY.md · CODE_OF_CONDUCT.md
-├── DISCLAIMER.md
-└── LICENSE            # MIT
+│   ├── launcher/PG2Mod.cpp     # external launcher (locate/launch + LoadLibrary inject)
+│   ├── module/                 # in-process modules (dll, MSVC x64)
+│   │   ├── pg2cheat.cpp        # stable injection foundation + class/assembly enum
+│   │   ├── pg2hook.cpp         # D3D11 Present hook + game-thread IL2CPP + buffered state machine
+│   │   ├── pg2static.cpp       # external static-field reader (auto-locates static_fields)
+│   │   ├── pg2vm.cpp           # live camera view-matrix scanner (read-only)
+│   │   ├── pg2ent.cpp          # entity-position scanner probe (heap, two-pass)
+│   │   ├── pg2run.cpp / pg2sim.cpp  # IL2CPP attach + Simulation/Fusion field probes
+│   │   └── pg2hack/pg2sdk/pg2dbg/pg2mark/pg2sdk_reflect   # earlier IL2CPP dump/verify modules
+│   ├── tools/                  # external read-only scanners & probes
+│   └── sdk/offsetprobe.cpp     # v39 il2cpp struct offset probe
+├── scripts/                    # injector bats + ghidra helpers
+├── docs/                       # build, security, reverse-engineering log
+└── (community files + LICENSE MIT)
 ```
 
-## Overview
-
-PG2Mod is split into small, single-purpose tools so each layer can be built and
-verified independently:
+## Tool summary
 
 | Tool | Purpose |
 |------|---------|
-| `PG2Mod.exe` | External launcher: locates/launches the game and loads the internal module. |
-| `pg2hack.dll` | Internal module: resolves the IL2CPP API and walks game classes (field offsets). |
-| `pg2sdk.dll` | Internal module: walks classes and records field type + offset + class size. |
-| `pg2sdk_reflect.dll` | Reflective-load entry payload (Win32 I/O only, no CRT). |
-| `pg2dbg.dll` / `pg2mark.dll` | Injection diagnostics (step trace / DllMain marker). |
-| `pg2read.exe` | External probe: verifies `ReadProcessMemory` access. |
-| `pg2scan.exe` | External scanner: runtime structures (projection/view matrices). |
-| `pg2meta.exe` | External probe: `CodeRegistration` / codegen modules. |
-| `pg2live.exe` | External scanner: live camera view matrix (two-pass). |
-| `pg2move.exe` | External scanner: read-only movement diff. |
-| `pg2probe.exe` | External object-walk probe. |
-| `pg2walk.exe` | External object walk (domain → assemblies → images). |
-| `pebytes.exe` | PE byte reader at an RVA. |
-| `offsetprobe` | Compiles the v39 core header and prints struct offsets. |
+| `PG2Mod.exe` | Launcher: finds/launches the game and LoadLibrary-injects a module. |
+| `pg2cheat.dll` | Stable in-process foundation; heartbeat + assembly/class enumeration. |
+| `pg2hook.dll` | D3D11 Present hook: runs IL2CPP on the game thread via a buffered state machine. |
+| `pg2static.dll` | External static-field reader (auto-locates `static_fields@+0xB8`). |
+| `pg2vm.dll` | Live camera view-matrix scanner (read-only, guard-safe). |
+| `pg2ent*.dll` | Entity-position scanners (heap, two-pass, camera-anchored). |
+| `pg2run/pg2sim.dll` | IL2CPP thread-attach + Fusion Simulation class/field probes. |
+| `pg2read/pg2scan/pg2live/...` | External memory-access + runtime-structure probes. |
 
 ## Getting started
 
-### Requirements
-
-- Windows 10/11, x64
-- Pixel Gun 2 installed via Steam
-- A C++ toolchain (MSVC x64) to rebuild the binaries
-- The game's `global-metadata.dat` + `GameAssembly.dll` for IL2CPP analysis
-
-### Build
-
-Each source file is self-contained and builds with MSVC x64. Both **CMake** and
-direct `cl` invoke are supported — see [`docs/build.md`](docs/build.md).
-
-### Run
-
-The probe suite is standalone and **read-only**: start the game and run a tool, e.g.
-`pg2read.exe` first to confirm memory access, then the scanners. The launcher
-(`PG2Mod.exe`) locates the game and loads an internal module into it.
-
-## Architecture
-
-Pixel Gun 2 is **Unity IL2CPP**. Two facts shape the design:
-
-1. **The IL2CPP API is exported.** `GameAssembly.dll` exposes 241 `il2cpp_*`
-   functions, so the runtime introspection set is reachable directly (see below).
-2. **Gameplay is server-authoritative.** The server validates damage/ammo/stats, so
-   the meaningful analysis surface is client-side *information* — camera and world
-   transforms, entities — not damage or economy values.
-
-### Working with the IL2CPP API
-
-The IL2CPP API is **exported** by `GameAssembly.dll`. The internal modules resolve it
-with `GetProcAddress` and walk assemblies/images/classes at runtime; the external
-tools read process memory with plain `ReadProcessMemory` and recover runtime globals
-and offsets by decoding the exported functions from the on-disk image. See
-[`docs/reverse-engineering-log.md`](docs/reverse-engineering-log.md) for the
-build-specific findings (metadata v39, camera view matrix, v39 SDK, function-body
-recovery).
+- **Requirements:** Windows 10/11 x64, Pixel Gun 2 on Steam, MSVC x64 toolchain.
+- **Build:** each source is self-contained (`cl`/CMake) — see `docs/build.md`.
+- **Inject a module** (game open): `scripts\INJECT.bat <module>.dll`.
+- The probe suite is **read-only**; run against a running game and inspect the log
+  under `C:\pg2\`.
 
 ## Notes on offsets
 
-- IL2CPP class/field offsets are recovered with
+- IL2CPP class/field offsets are `build-specific` (recovered via
   [Il2CppDumper](https://github.com/Perfare/Il2CppDumper) and verified with
-  `Il2CppInspectorRedux`.
-- Offsets are build-specific; after a game update they must be regenerated.
+  `Il2CppInspectorRedux`); regenerate after a game update.
+- All runtime access is **read-only**. No gameplay/economy values are written.
 
 ## License
 
-Distributed under the MIT License. See `LICENSE`.
+MIT — see `LICENSE`.

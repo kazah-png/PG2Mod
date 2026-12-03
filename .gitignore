@@ -6,6 +6,11 @@ build/
 *.pdb
 *.ilk
 *.log
+b*.txt
+build*.txt
+*_prev.cpp
+pg2hook[0-9]*.dll
+pg2*.dll
 
 # tool data / dumps
 ghidra_work/

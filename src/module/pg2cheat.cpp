@@ -60,20 +60,17 @@ static DWORD WINAPI CheatThread(LPVOID){
                 void* img=asm_img(asms[a]); const char* nm=img?img_name(img):"?";
                 if(!nm) continue;
                 // interesting game/network images only
-                if(!(strstr(nm,"Assembly-CSharp")||strstr(nm,"Fusion")||strstr(nm,"Photon")||
-                     strstr(nm,"Voxel")||strstr(nm,"GameLift")||strstr(nm,"Networking"))) continue;
+                // target the real game assembly (Psa) and dump all its classes
+                if(!(strstr(nm,"Psa")||strstr(nm,"Fusion"))) continue;
                 size_t n=img_cnt(img); if(n>600000) n=600000;
                 for(size_t i=0;i<n;i++){
                     void* cl=img_cls(img,i); if(!cl) continue;
                     const char* cn=cls_name(cl); if(!cn) continue;
-                    if(!(strstr(cn,"Player")||strstr(cn,"Network")||strstr(cn,"Character")||
-                         strstr(cn,"Entity")||strstr(cn,"Behaviour")||strstr(cn,"Weapon")||
-                         strstr(cn,"Enemy")||strstr(cn,"Health")||strstr(cn,"Actor"))) continue;
                     char tag[160]; strncpy(tag,nm,150); tag[150]=0;
                     wsprintfA(b,"[%s] %s ns=[%s]\r\n",tag,cn, cls_ns?cls_ns(cl):"");
-                    WriteFile(cf,b,(DWORD)strlen(b),&w,0); if(total++>200000) break;
+                    WriteFile(cf,b,(DWORD)strlen(b),&w,0); if(total++>600000) break;
                 }
-                if(total>200000) break;
+                if(total>600000) break;
             }
             CloseHandle(cf);
         }

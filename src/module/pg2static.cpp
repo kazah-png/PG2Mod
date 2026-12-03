@@ -90,21 +90,37 @@ static DWORD WINAPI StaticThread(LPVOID){
     sprintf_s(b,sizeof(b),"runner._simulation(+0x58)=0x%llX\n",(unsigned long long)sim); stg(b);
     if(!sim) return 1;
 
-    // scan Simulation pointer fields for List-shaped objects (the network-object list)
-    for(int i=0;i<48;i++){
-        uintptr_t p=0;
-        if(!read8(sim+i*8,&p,8)) continue;
-        if(p<0x10000 || (p&7)) continue;
-        if(like_list(p)){
-            int32_t osz=0; uintptr_t oits=0;
-            read8(p+0x18,&osz,4); read8(p+0x10,&oits,8);
-            sprintf_s(b,sizeof(b),"NETLIST? sim+0x%02X list=0x%llX size=%d items=0x%llX\n",i*8,(unsigned long long)p,osz,(unsigned long long)oits); stg(b);
-            // dump a few object pointers and their first bytes
-            for(int j=0;j<osz&&j<6;j++){
-                uintptr_t o=0;
-                if(read8(oits+0x20+j*8,&o,8) && o>0x10000){
-                    uint64_t hdr[4]={0}; read8(o,hdr,32);
-                    sprintf_s(b,sizeof(b),"    obj[%d]=0x%llX hdr=[0x%llX,0x%llX,0x%llX,0x%llX]\n",j,(unsigned long long)o,(unsigned long long)hdr[0],(unsigned long long)hdr[1],(unsigned long long)hdr[2],(unsigned long long)hdr[3]); stg(b);
+    // dump raw bytes of _players(sim+C0) and _playerDataLookup(sim+170) to ID their layout
+    unsigned fields[] = {0xC0,0x170};
+    const char* names[] = {"_players","_playerDataLookup"};
+    for(int fi=0; fi<2; fi++){
+        uintptr_t obj=0;
+        read8(sim+fields[fi],&obj,8);
+        sprintf_s(b,sizeof(b),"OBJ %s @sim+%03X => 0x%llX\n",names[fi],fields[fi],(unsigned long long)obj); stg(b);
+        if(obj<0x10000) continue;
+        unsigned char raw[144]={0}; read8(obj,raw,sizeof(raw));
+        sprintf_s(b,sizeof(b),"  bytes: "); stg(b);
+        for(int k=0;k<144;k++){ sprintf_s(b,sizeof(b),"%02X ",raw[k]); stg(b); if((k&15)==15) stg("\n  "); }
+        stg("\n");
+        // for _playerDataLookup dict: entries array at +0x18, buckets +0x10
+        if(fi==1){
+            uintptr_t buckets=0, entries=0;
+            memcpy(&buckets,raw+0x10,8); memcpy(&entries,raw+0x18,8);
+            sprintf_s(b,sizeof(b),"  dict buckets=0x%llX entries=0x%llX\n",(unsigned long long)buckets,(unsigned long long)entries); stg(b);
+            if(entries>0x10000){
+                unsigned char eb[0x240]={0}; read8(entries,eb,sizeof(eb));
+                // find heap pointers with a SHARED klass (candidate Actor/entity objects) and dump their bytes
+                for(int z=0x0;z<0x240;z+=8){
+                    uintptr_t v=0; memcpy(&v,eb+z,8);
+                    if(v<0x1000000000ULL || (v&7)) continue;
+                    uint64_t h0=0; SIZE_T rr=0;
+                    ReadProcessMemory(GetCurrentProcess(),(LPCVOID)v,&h0,8,&rr);
+                    if(h0==0x216B0283568ULL){   // known klass seen earlier
+                        unsigned char ob[192]={0}; read8(v,ob,sizeof(ob));
+                        sprintf_s(b,sizeof(b),"   ACTOR? +%03X =0x%llX bytes: ",z,(unsigned long long)v); stg(b);
+                        for(int w=0;w<192;w++){ sprintf_s(b,sizeof(b),"%02X ",ob[w]); stg(b); if((w&15)==15)stg("\n"); }
+                        stg("\n");
+                    }
                 }
             }
         }

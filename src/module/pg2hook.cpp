@@ -90,7 +90,24 @@ static void step(void){
         for(int i=0;i<24;i++){ sprintf_s(b+o,sizeof(b)-o,"+0x%02X=0x%llX ",i*8,(unsigned long long)sq[i]); o+=(int)strlen(b+o); if((i&3)==3){ strcat_s(b,"\n"); logline(b); o=0; } }
         state=6; return;
     }
-    if(state>=6){ /* discovery done */ }
+    if(state>=6&&state<7){
+        // scan Simulation pointer fields for a List-shaped object (size i32@+0x18, items@+0x10)
+        uintptr_t sq[32]; SIZE_T rd=0;
+        ReadProcessMemory(GetCurrentProcess(),(LPCVOID)sim,sq,sizeof(sq),&rd);
+        char c[180];
+        for(int i=0;i<32;i++){
+            uintptr_t p=sq[i];
+            if(!p||(p&0xFFF)==0xFFF000||p<0x1000) continue;
+            int32_t sz=0; uintptr_t its=0; SIZE_T r2=0;
+            ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(p+0x18),&sz,sizeof(sz),&r2);
+            ReadProcessMemory(GetCurrentProcess(),(LPCVOID)(p+0x10),&its,sizeof(its),&r2);
+            if(sz>=0 && sz<4000 && its>0x1000 && !(its&3)){
+                sprintf_s(c,sizeof(c),"LIST? +0x%02X ptr=0x%llX size=%d items=0x%llX\n",i*8,(unsigned long long)p,sz,(unsigned long long)its); logline(c);
+            }
+        }
+        state=7; return;
+    }
+    if(state>=7){ /* done */ }
 }
 
 typedef HRESULT (STDMETHODCALLTYPE* PresentFn)(IDXGISwapChain*,UINT,UINT);
