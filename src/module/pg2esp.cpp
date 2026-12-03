@@ -1,8 +1,6 @@
-// pg2esp.cpp - scan the PLAYER's raw state block for world-position candidates.
-// The header raw (snapshot._ptr) blocks the NetworkObject state: 20-word header
-// followed by behaviour data (incl. any NetworkTransform TRSP). Dump the state block
-// of each player object and locate plausible world triples => gives the exact TRSP offset.
-// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
+// pg2esp.cpp - dump the player raw state block as hex + floats. Read-only.
+// No filtering assumptions: print each 4-byte word of the state block both as hex
+// and as float, so we can SEE any position. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -27,7 +25,6 @@ static bool like_list(uintptr_t obj){
     if(read8(obj+0x18,&sz,4) && read8(obj+0x10,&its,8)) return sz>=0&&sz<65536&&its>0x10000&&!(its&7);
     return false;
 }
-static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 
 static DWORD WINAPI EspThread(LPVOID){
     clr();
@@ -93,7 +90,7 @@ static DWORD WINAPI EspThread(LPVOID){
     if(mCount>32768) mCount=32768;
 
     int reported=0;
-    for(int i=0;i<mCount && reported<64;i++){
+    for(int i=0;i<mCount && reported<8;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
         uintptr_t e=mArr+0x20+(uintptr_t)i*24;
         read8(e,&hash,4);
@@ -108,27 +105,22 @@ static DWORD WINAPI EspThread(LPVOID){
         uintptr_t snap=0; read8(meta+0x20,&snap,8);
         uintptr_t rawp=0; if(snap>=0x10000) read8(snap+0x28,&rawp,8);
         if(rawp<0x10000){ sprintf_s(b,sizeof(b),"id=%d raw=0\n",(int)key); stg(b); continue; }
-        // read state block (header + behaviour data)
-        unsigned char sb[0x400]={0}; read8(rawp,sb,0x400);
-        // header words
-        int flags=0; memcpy(&flags,sb+24,4);
-        int wc=0,bc=0; memcpy(&wc,sb+4,2); memcpy(&bc,sb+6,2);
-        int stateauth=0; memcpy(&stateauth,sb+32,4);
-        sprintf_s(b,sizeof(b),"== id=%d flags=%X wc=%d bc=%d stateAuth=%d raw=0x%llX ==\n",
-            (int)key,flags,wc,bc,stateauth,(unsigned long long)rawp); stg(b);
-        // find world triples (y plausibly 0..300, magnitude sane, |x|,|z|<1e4)
-        int found=0;
-        for(int o=0x00; o+12<0x400 && found<20; o+=4){
-            float f[3]; memcpy(f,sb+o,12);
-            if(live(f[0])&&live(f[1])&&live(f[2])){
-                if(f[1]>-100&&f[1]<400&&fabsf(f[0])<2e4f&&fabsf(f[2])<2e4f){
-                    float d2=f[0]*f[0]+f[1]*f[1]+f[2]*f[2];
-                    if(d2>1.0f&&d2<1e8f && fabsf(f[0])+fabsf(f[1])+fabsf(f[2])>2.0f){
-                        sprintf_s(b,sizeof(b),"  o=%04X (%.2f, %.2f, %.2f)\n",o,f[0],f[1],f[2]); stg(b);
-                        found++;
-                    }
-                }
-            }
+        int wc=0; read8(rawp+4,&wc,2);
+        if(wc<8||wc>256) wc=96;
+        unsigned char sb[0x400]={0}; size_t nbytes=(size_t)wc*4; if(nbytes>0x400)nbytes=0x400;
+        read8(rawp,sb,nbytes);
+        sprintf_s(b,sizeof(b),"== id=%d wc=%d raw=0x%llX (%d bytes) ==\n",(int)key,wc,(unsigned long long)rawp,(int)nbytes); stg(b);
+        for(int k=0;k<(int)nbytes;k+=16){
+            int row=(int)strlen(b); (void)row;
+            sprintf_s(b,sizeof(b),"  %04X:",k); stg(b);
+            for(int j=0;j<16 && k+j<(int)nbytes;j++){ char t[8]; sprintf_s(t,sizeof(t)," %02X",sb[k+j]); stg(t); }
+            stg("\n");
+        }
+        stg("  floats (hex/float):\n");
+        for(int k=0;k+4<=(int)nbytes;k+=4){
+            float f; memcpy(&f,sb+k,4);
+            int iv; memcpy(&iv,sb+k,4);
+            char t[96]; sprintf_s(t,sizeof(t),"   %04X: %08X  %.4f\n",k,(unsigned)iv,f); stg(t);
         }
         stg("\n");
         reported++;
