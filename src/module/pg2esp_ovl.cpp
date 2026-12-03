@@ -143,6 +143,10 @@ static void paint_frame(HDC dc){
     HGDIOBJ old=(HGDIOBJ)SelectObject(g_memdc,g_membmp);
     // clear to color-key (black = transparent)
     memset(g_bits,0,(size_t)w*h*3);
+    // DEBUG: unconditional bright band to prove the overlay renders
+    RECT dbg={0,0,w,12}; HBRUSH dbr=CreateSolidBrush(RGB(255,0,255)); FillRect(g_memdc,&dbg,dbr); DeleteObject(dbr);
+    { char dbgs[64]; sprintf(dbgs,"OVL-DEBUG view=%d ents=%d fov=%.0f",(int)g_hasview,(int)g_ne,g_fov);
+      SetBkMode(g_memdc,TRANSPARENT); SetTextColor(g_memdc,RGB(0,255,255)); RECT dr={10,16,800,40}; DrawTextA(g_memdc,dbgs,-1,&dr,DT_NOCLIP); }
     if(g_hasview){
         float aspect=(float)g_sw/(float)g_sh, frad=g_fov*3.14159265f/180.0f, f=1.0f/tanf(frad*0.5f);
         float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0;
