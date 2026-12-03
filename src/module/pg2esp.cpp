@@ -1,6 +1,6 @@
-// pg2esp.cpp - project enemy world positions to screen using the camera view-projection
-// matrix. Outputs (screenX, screenY, onscreen, dist) so we can draw the ESP overlay.
-// Read-only, no runtime calls. MSVC: cl /O2 /MT /EHsc /LD pg2esp.cpp /Fe:pg2esp2.dll
+// pg2esp.cpp - auto-calibrated projection. Scan keeps ALL perspective-projection
+// candidates + the camera view; compose each with the view and pick the projection that
+// puts in-front enemies on-screen near center. Read-only, no runtime calls.
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -28,10 +28,15 @@ static bool like_list(uintptr_t obj){
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 static bool finitea(float f){ return f==f && f>-1e9f&&f<1e9f; }
 
-// find the camera VIEW matrix (pose 3x3 + translation, m15==1) and the PROJECTION
-// (perspective, m11==-1, m15==0). Compose clip = proj*view*world. Row-major m[i*4+j].
-static bool find_vp(float out[3], float vp[16]){
-    float view[16]={0}, proj[16]={0};
+#define MAXPROJ 64
+static float g_proj[MAXPROJ][16];
+static int g_nproj=0;
+static float g_view[16];
+static bool g_hasview=false;
+static float g_campos[3];
+
+// scan all matrices once: collect pure projections and the camera view
+static void scan_matrices(){
     MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0;
     while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
         uintptr_t ok=(uintptr_t)mbi.BaseAddress;
@@ -48,15 +53,17 @@ static bool find_vp(float out[3], float vp[16]){
                     float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
                     float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
                     float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
-                    // PURE projection: perspective, no translation
+                    // pure projection: perspective, no translation
                     if(m[11] < -0.99f && m[15]==0.0f && m[12]==0.0f && m[13]==0.0f && m[14]==0.0f
-                       && m[3]==0.0f && m[7]==0.0f && (m[5]>0.1f&&m[5]<10.0f) && (m[0]>0.1f&&m[0]<10.0f)){
-                        memcpy(proj,m,64);
+                       && m[3]==0.0f && m[7]==0.0f && (m[5]>0.2f&&m[5]<12.0f) && (m[0]>0.2f&&m[0]<12.0f)){
+                        if(g_nproj<MAXPROJ){ memcpy(g_proj[g_nproj++],m,64); }
+                        continue;
                     }
-                    // VIEW: orthonormal pose, m15==1
+                    // view: orthonormal pose, m15==1, plausible player camera
                     if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)
                        && m[15]==1.0f && m[13]>0&&m[13]<25 && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f){
-                        memcpy(view,m,64); out[0]=m[12];out[1]=m[13];out[2]=m[14];
+                        memcpy(g_view,m,64); g_campos[0]=m[12];g_campos[1]=m[13];g_campos[2]=m[14];
+                        g_hasview=true;
                     }
                 }
             }
@@ -65,25 +72,23 @@ static bool find_vp(float out[3], float vp[16]){
         base=ok+mbi.RegionSize;
         if(base>0x7FFFFFFF00000000ULL) break;
     }
-    if(proj[11]>=-0.5f || view[15]!=1.0f) return false;
-    for(int r=0;r<4;r++) for(int c=0;c<4;c++){ float s=0; for(int k=0;k<4;k++) s+=proj[r*4+k]*view[k*4+c]; vp[r*4+c]=s; }
-    return true;
 }
 
-static void project(const float vp[16], float x,float y,float z, int sw,int sh, float&sx,float&sy,int&onscreen){
-    // clip = vp * (x,y,z,1)
+static void mul4(const float a[16],const float b[16],float o[16]){
+    for(int r=0;r<4;r++) for(int c=0;c<4;c++){ float s=0; for(int k=0;k<4;k++) s+=a[r*4+k]*b[k*4+c]; o[r*4+c]=s; }
+}
+
+// project with a given vp; returns onscreen, wx for depth
+static int proj_p(const float vp[16], float x,float y,float z,int sw,int sh,float&sx,float&sy,float&w){
     float cx=vp[0]*x+vp[4]*y+vp[8]*z+vp[12];
     float cy=vp[1]*x+vp[5]*y+vp[9]*z+vp[13];
     float cz=vp[2]*x+vp[6]*y+vp[10]*z+vp[14];
     float cw=vp[3]*x+vp[7]*y+vp[11]*z+vp[15];
-    onscreen=0;
-    if(cw<0.01f||cw!=cw){ sx=-1;sy=-1; return; }
-    float nx=cx/cw, ny=cy/cw;
-    // NDC -> screen (DirectX style)
-    sx=(1.0f+nx)*0.5f*(float)sw;
-    sy=(1.0f-ny)*0.5f*(float)sh;
-    if(sx<0||sx>sw||sy<0||sy>sh) return;
-    onscreen=1;
+    w=cw;
+    if(cw<0.01f||cw!=cw){ sx=-1;sy=-1; return 0; }
+    sx=(1.0f+cx/cw)*0.5f*(float)sw;
+    sy=(1.0f-cy/cw)*0.5f*(float)sh;
+    return 1;
 }
 
 static DWORD WINAPI EspThread(LPVOID){
@@ -121,25 +126,25 @@ static DWORD WINAPI EspThread(LPVOID){
     }
     if(!sim){ stg("no runner\n"); return 1; }
 
-    float cam[3]={0,0,0}, vp[16];
-    bool hc=find_vp(cam, vp);
-    sprintf_s(b,sizeof(b),"cam=%s (%.2f,%.2f,%.2f)\n",hc?"yes":"no",cam[0],cam[1],cam[2]); stg(b);
-    int sw=GetSystemMetrics(SM_CXSCREEN), sh=GetSystemMetrics(SM_CYSCREEN);
-    sprintf_s(b,sizeof(b),"screen %dx%d\n",sw,sh); stg(b);
-    if(!hc){ stg("no cam\n"); return 1; }
-    // print the projection for sanity
-    sprintf_s(b,sizeof(b),"vp: %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f\n",
-        vp[0],vp[1],vp[2],vp[3],vp[4],vp[5],vp[6],vp[7],vp[8],vp[9],vp[10],vp[11],vp[12],vp[13],vp[14],vp[15]); stg(b);
+    scan_matrices();
+    if(!g_hasview || g_nproj==0){ sprintf_s(b,sizeof(b),"no matrices view=%d proj=%d\n",(int)g_hasview,g_nproj); stg(b); return 1; }
+    sprintf_s(b,sizeof(b),"cam=(%.1f,%.1f,%.1f) projections=%d\n",g_campos[0],g_campos[1],g_campos[2],g_nproj); stg(b);
 
+    // player ids
+    uintptr_t pld=0; read8(sim+0x170,&pld,8);
+    uintptr_t pArr=0; int32_t pCount=0;
+    read8(pld+0x18,&pArr,8); read8(pld+0x20,&pCount,4);
+    int np=0;
+    for(int i=0;i<pCount && i<16;i++){ int hash=0,next=0,key=0,val=0; uintptr_t e=pArr+0x20+(uintptr_t)i*16; read8(e,&hash,4); read8(e+4,&next,4); read8(e+8,&key,4); read8(e+12,&val,4); if(hash<0)continue; if(val!=0) np++; }
+
+    // entities
     uintptr_t ml=0; read8(sim+0x168,&ml,8);
     uintptr_t mArr=0; int32_t mCount=0;
     read8(ml+0x18,&mArr,8); read8(ml+0x20,&mCount,4);
-    sprintf_s(b,sizeof(b),"metaLookup count=%d\n",mCount); stg(b);
     if(mCount>32768) mCount=32768;
-
     struct E { int id; float x,y,z,w; };
-    E ents[256]; int ne=0;
-    for(int i=0;i<mCount && ne<256;i++){
+    E ents[192]; int ne=0;
+    for(int i=0;i<mCount && ne<192;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
         uintptr_t e=mArr+0x20+(uintptr_t)i*24;
         read8(e,&hash,4);
@@ -176,23 +181,38 @@ static DWORD WINAPI EspThread(LPVOID){
             for(int k=0;k<ne;k++){ float dx=ents[k].x-best[0],dy=ents[k].y-best[1],dz=ents[k].z-best[2]; if(dx*dx+dy*dy+dz*dz<0.25f){dup=true;break;} }
             if(dup) continue;
             ents[ne].id=(int)key; ents[ne].x=best[0]; ents[ne].y=best[1]; ents[ne].z=best[2];
-            { float dx=best[0]-cam[0],dy=best[1]-cam[1],dz=best[2]-cam[2]; ents[ne].w=sqrtf(dx*dx+dy*dy+dz*dz); }
+            { float dx=best[0]-g_campos[0],dy=best[1]-g_campos[1],dz=best[2]-g_campos[2]; ents[ne].w=sqrtf(dx*dx+dy*dy+dz*dz); }
             ne++;
         }
     }
     sprintf_s(b,sizeof(b),"entities=%d\n",ne); stg(b);
-    // local = min dist
+
+    int sw=GetSystemMetrics(SM_CXSCREEN), sh=GetSystemMetrics(SM_CYSCREEN);
+    // pick projection: for each candidate, compose with view, project all ents, score
+    // best = how many onscreen + minimize mean screen-center distance for those in front
+    int bestP=-1; float bestScoreV=1e18f; float bestVp[16]; int bestOn=0;
+    for(int pi=0; pi<g_nproj; pi++){
+        float vp[16]; mul4(g_proj[pi], g_view, vp);
+        int on=0; float score=0;
+        for(int i=0;i<ne;i++){
+            float sx,sy,w; int r=proj_p(vp,ents[i].x,ents[i].y,ents[i].z,sw,sh,sx,sy,w);
+            if(r){ on++; float cx=sx-sw*0.5f, cy=sy-sh*0.5f; score += sqrtf(cx*cx+cy*cy)/100.0f; }
+        }
+        if(on>bestOn || (on==bestOn && score<bestScoreV)){
+            bestP=pi; bestOn=on; bestScoreV=score; memcpy(bestVp,vp,64);
+        }
+    }
+    if(bestP<0){ stg("no projection works\n"); return 1; }
+    sprintf_s(b,sizeof(b),"chose proj #%d onscreen=%d score=%.0f\n",bestP,bestOn,bestScoreV); stg(b);
+    // local = nearest
     int local=-1; float bestD=1e18f;
     for(int i=0;i<ne;i++){ if(ents[i].w<bestD){ bestD=ents[i].w; local=i; } }
     for(int i=0;i<ne;i++){
-        if(i==local) continue; // skip self
-        float sx,sy; int on;
-        project(vp,ents[i].x,ents[i].y,ents[i].z,sw,sh,sx,sy,on);
-        // also project feet (y-1.7)
-        float fx,fy; int fon;
-        project(vp,ents[i].x,ents[i].y-1.7f,ents[i].z,sw,sh,fx,fy,fon);
-        sprintf_s(b,sizeof(b),"EN id=%d dist=%.1f world=(%.1f,%.1f,%.1f) -> on=%d px=(%.0f,%.0f) feet=(%.0f,%.0f)\n",
-            ents[i].id,ents[i].w,ents[i].x,ents[i].y,ents[i].z,on,sx,sy,fx,fy); stg(b);
+        if(i==local) continue;
+        float sx,sy,w; int r=proj_p(bestVp,ents[i].x,ents[i].y,ents[i].z,sw,sh,sx,sy,w);
+        float fx,fy; proj_p(bestVp,ents[i].x,ents[i].y-1.7f,ents[i].z,sw,sh,fx,fy,w);
+        sprintf_s(b,sizeof(b),"EN id=%d dist=%.1f on=%d px=(%.0f,%.0f) feet=(%.0f,%.0f)\n",
+            ents[i].id,ents[i].w,r,sx,sy,fx,fy); stg(b);
     }
     stg("done\n");
     return 0;
