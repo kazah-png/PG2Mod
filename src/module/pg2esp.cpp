@@ -28,16 +28,18 @@ static bool like_list(uintptr_t obj){
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 static bool finitea(float f){ return f==f && f>-1e9f&&f<1e9f; }
 
-#define MAXPROJ 64
+#define MAXPROJ 40
 static float g_proj[MAXPROJ][16];
 static int g_nproj=0;
 static float g_view[16];
 static bool g_hasview=false;
 static float g_campos[3];
 
-// scan all matrices once: collect pure projections and the camera view
+// scan matrices with an early stop: we need the view + a handful of projections.
+// Bound the work so it stays fast and never freezes the game.
 static void scan_matrices(){
     MEMORY_BASIC_INFORMATION mbi; uintptr_t base=0;
+    unsigned long long visited=0;
     while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
         uintptr_t ok=(uintptr_t)mbi.BaseAddress;
         DWORD prot=mbi.Protect&0xFF;
@@ -47,24 +49,15 @@ static void scan_matrices(){
             if(rw){
                 const unsigned char* pb=(const unsigned char*)ok;
                 size_t sz=mbi.RegionSize;
-                if(sz>64ULL*1024*1024) sz=64ULL*1024*1024;
+                if(sz>16ULL*1024*1024) sz=16ULL*1024*1024;
                 for(size_t i=0;i+64<sz;i+=16){
                     const float* m=(const float*)(pb+i);
                     float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
-                    float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
-                    float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
-                    // pure projection: perspective, no translation
-                    if(m[11] < -0.99f && m[15]==0.0f && m[12]==0.0f && m[13]==0.0f && m[14]==0.0f
-                       && m[3]==0.0f && m[7]==0.0f && (m[5]>0.2f&&m[5]<12.0f) && (m[0]>0.2f&&m[0]<12.0f)){
+                    if(m[15]==0.0f && m[12]==0.0f && m[13]==0.0f && m[14]==0.0f
+                       && m[3]==0.0f && m[7]==0.0f && m[11] < -0.99f
+                       && (m[5]>0.2f&&m[5]<12.0f) && (m[0]>0.2f&&m[0]<12.0f) && (c0>0.01f&&c0<144.0f)){
                         if(g_nproj<MAXPROJ){ memcpy(g_proj[g_nproj++],m,64); }
-                        continue;
-                    }
-                    // view: orthonormal pose, m15==1, player camera (y in body range ~1..12)
-                    if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)
-                       && m[15]==1.0f && m[13]>0.8f&&m[13]<12.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f
-                       && !g_hasview){        // keep FIRST real-looking camera view
-                        memcpy(g_view,m,64); g_campos[0]=m[12];g_campos[1]=m[13];g_campos[2]=m[14];
-                        g_hasview=true;
+                        if(g_nproj>=12) { base=ok+mbi.RegionSize; visited=999999999; break; }
                     }
                 }
             }
@@ -72,6 +65,33 @@ static void scan_matrices(){
         if(!mbi.RegionSize) break;
         base=ok+mbi.RegionSize;
         if(base>0x7FFFFFFF00000000ULL) break;
+        if(++visited>200000) break;
+    }
+    // second, lighter pass just for the camera view (bound it)
+    if(!g_hasview){
+        base=0; unsigned long long v2=0;
+        while(VirtualQuery((void*)base,&mbi,sizeof(mbi))){
+            uintptr_t ok=(uintptr_t)mbi.BaseAddress;
+            DWORD prot=mbi.Protect&0xFF;
+            bool g0=(mbi.Protect&PAGE_GUARD)||prot==PAGE_NOACCESS;
+            if(mbi.State==MEM_COMMIT && prot!=0 && !g0){
+                bool rw=(prot==PAGE_READWRITE||prot==PAGE_READONLY||prot==PAGE_EXECUTE_READWRITE||prot==PAGE_EXECUTE_READ);
+                if(rw){ const unsigned char* pb=(const unsigned char*)ok; size_t sz=mbi.RegionSize; if(sz>16ULL*1024*1024)sz=16ULL*1024*1024;
+                    for(size_t i=0;i+64<sz && !g_hasview;i+=16){ const float* m=(const float*)(pb+i);
+                        float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
+                        float c1=m[1]*m[1]+m[5]*m[5]+m[9]*m[9];
+                        float c2=m[2]*m[2]+m[6]*m[6]+m[10]*m[10];
+                        if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)
+                           && m[15]==1.0f && m[13]>0.8f&&m[13]<12.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f){
+                            memcpy(g_view,m,64); g_campos[0]=m[12];g_campos[1]=m[13];g_campos[2]=m[14]; g_hasview=true;
+                        }
+                    } }
+            }
+            if(!mbi.RegionSize) break;
+            base=ok+mbi.RegionSize;
+            if(base>0x7FFFFFFF00000000ULL) break;
+            if(++v2>200000) break;
+        }
     }
 }
 
