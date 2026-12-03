@@ -6,7 +6,27 @@ game exposes no exported IL2CPP API and validates gameplay server-side.
 
 > **Status: in development.** This is a research/engineering project. See `DISCLAIMER.md`.
 
+The repository stays **private** until the toolchain reaches a working state for the
+features it targets. Once it is functional, maintainers can flip it to public.
+
 ---
+
+## Repository layout
+
+```
+.
+├── PG2Mod.cpp        # external launcher (locates/launches game, loads module)
+├── pg2hack.cpp       # internal IL2CPP module (API resolver + class walker)
+├── pg2read.cpp       # external memory-access probe
+├── pg2scan.cpp       # external runtime-structure scanner
+├── pg2meta.cpp       # external IL2CPP CodeRegistration probe
+├── CONTRIBUTING.md
+├── CHANGELOG.md
+├── SECURITY.md
+├── CODE_OF_CONDUCT.md
+├── DISCLAIMER.md
+└── LICENSE            # MIT
+```
 
 ## Overview
 
