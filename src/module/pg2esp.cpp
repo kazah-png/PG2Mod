@@ -89,7 +89,21 @@ static int proj_p(const float vp[16], float x,float y,float z,int sw,int sh,floa
     if(cw<0.01f||cw!=cw){ sx=-1;sy=-1; return 0; }
     sx=(1.0f+cx/cw)*0.5f*(float)sw;
     sy=(1.0f-cy/cw)*0.5f*(float)sh;
+    // only genuinely ONSCREEN if within the window bounds
+    if(sx<-5.0f||sx>(float)sw+5.0f||sy<-5.0f||sy>(float)sh+5.0f) return 0;
     return 1;
+}
+
+struct E { int id; float x,y,z,w; };
+// score a projection by how many entities land truly inside the window
+static int score_proj(const float vp[16], int sw,int sh,const E*ents,int ne,float*cent){
+    int on=0; float dsum=0;
+    for(int i=0;i<ne;i++){
+        float sx,sy,w; int r=proj_p(vp,ents[i].x,ents[i].y,ents[i].z,sw,sh,sx,sy,w);
+        if(r){ on++; dsum+=sqrtf((sx-sw*0.5f)*(sx-sw*0.5f)+(sy-sh*0.5f)*(sy-sh*0.5f)); }
+    }
+    if(cent) *cent=on>0?dsum/on:0;
+    return on;
 }
 
 static DWORD WINAPI EspThread(LPVOID){
@@ -143,7 +157,6 @@ static DWORD WINAPI EspThread(LPVOID){
     uintptr_t mArr=0; int32_t mCount=0;
     read8(ml+0x18,&mArr,8); read8(ml+0x20,&mCount,4);
     if(mCount>32768) mCount=32768;
-    struct E { int id; float x,y,z,w; };
     E ents[192]; int ne=0;
     for(int i=0;i<mCount && ne<192;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
@@ -189,18 +202,14 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"entities=%d\n",ne); stg(b);
 
     int sw=GetSystemMetrics(SM_CXSCREEN), sh=GetSystemMetrics(SM_CYSCREEN);
-    // pick projection: for each candidate, compose with view, project all ents, score
-    // best = how many onscreen + minimize mean screen-center distance for those in front
+    // pick projection: for each candidate, compose with view; keep the one that puts
+    // the most entities truly inside the window, tie-broken by smallest center distance
     int bestP=-1; float bestScoreV=1e18f; float bestVp[16]; int bestOn=0;
     for(int pi=0; pi<g_nproj; pi++){
         float vp[16]; mul4(g_proj[pi], g_view, vp);
-        int on=0; float score=0;
-        for(int i=0;i<ne;i++){
-            float sx,sy,w; int r=proj_p(vp,ents[i].x,ents[i].y,ents[i].z,sw,sh,sx,sy,w);
-            if(r){ on++; float cx=sx-sw*0.5f, cy=sy-sh*0.5f; score += sqrtf(cx*cx+cy*cy)/100.0f; }
-        }
-        if(on>bestOn || (on==bestOn && score<bestScoreV)){
-            bestP=pi; bestOn=on; bestScoreV=score; memcpy(bestVp,vp,64);
+        float cent=0; int on=score_proj(vp,sw,sh,ents,ne,&cent);
+        if(on>bestOn || (on==bestOn && cent<bestScoreV)){
+            bestP=pi; bestOn=on; bestScoreV=cent; memcpy(bestVp,vp,64);
         }
     }
     if(bestP<0){ stg("no projection works\n"); return 1; }
