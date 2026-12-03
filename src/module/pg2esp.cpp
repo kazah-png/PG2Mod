@@ -59,9 +59,10 @@ static void scan_matrices(){
                         if(g_nproj<MAXPROJ){ memcpy(g_proj[g_nproj++],m,64); }
                         continue;
                     }
-                    // view: orthonormal pose, m15==1, plausible player camera
+                    // view: orthonormal pose, m15==1, player camera (y in body range ~1..12)
                     if((c0>0.7f&&c0<1.3f)&&(c1>0.7f&&c1<1.3f)&&(c2>0.7f&&c2<1.3f)
-                       && m[15]==1.0f && m[13]>0&&m[13]<25 && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f){
+                       && m[15]==1.0f && m[13]>0.8f&&m[13]<12.0f && fabsf(m[12])<2e4f && fabsf(m[14])<2e4f
+                       && !g_hasview){        // keep FIRST real-looking camera view
                         memcpy(g_view,m,64); g_campos[0]=m[12];g_campos[1]=m[13];g_campos[2]=m[14];
                         g_hasview=true;
                     }
