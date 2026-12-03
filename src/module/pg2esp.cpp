@@ -14,7 +14,7 @@
 #include <cstdint>
 #include <math.h>
 
-static const char* LOG="C:\\pg2\\.esp";
+static const char* LOG="C:\\pg2\\esp_log.txt";
 
 static void stg(const char* s){
     HANDLE hf=CreateFileA(LOG,GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,0,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
