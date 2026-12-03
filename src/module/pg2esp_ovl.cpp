@@ -134,14 +134,20 @@ static int score_proj(const float vp[16], const E*ents,int ne,float*cent){
     if(cent){ if(on>1){ double mean=dsum/on; *cent=(float)sqrt(dsum2/on-mean*mean); } else *cent=0; }
     return on;
 }
-// picks the best (view, composition, FOV) that puts the most enemies ONSCREEN with good spread.
-// This mirrors pg2esp exactly: try proj*view AND view*proj, FOV 60..100, score=on*100+spread.
+// picks the best (view, composition, FOV). Score = onscreen count + spread PLUS a strong
+// physical camera bonus: the entity CLOSEST to this candidate camera (the local player for a
+// real game camera) must project near screen centre. Stray prop/player transforms won't have a
+// centred nearest target, so this reliably rejects non-camera poses and picks the real camera.
 static void calibrate_vp(float* out_vp){
     float aspect=(float)g_sw/(float)g_sh;
     int bestOn=0; float bestScore=0; int did=false; memcpy(out_vp,g_view,64);
     int nviews = g_nviewc>0?g_nviewc:1;
     for(int vi=0; vi<nviews; vi++){
         const float* V = vi<g_nviewc? g_viewc[vi] : g_view;
+        float camX=g_camc[vi][0],camY=g_camc[vi][1],camZ=g_camc[vi][2];
+        // nearest entity to THIS candidate camera = local player (for the real camera)
+        int nidx=-1; float ndd=1e18f;
+        for(int k=0;k<g_ne;k++){ float dx=g_ents[k].x-camX,dy=g_ents[k].y-camY,dz=g_ents[k].z-camZ; float d=dx*dx+dy*dy+dz*dz; if(d<ndd){ndd=d;nidx=k;} }
         for(int fi=0; fi<9; fi++){ // 60..100, matching pg2esp
             float fov=60.0f+fi*5.0f; float frad=fov*3.14159265f/180.0f; float f=1.0f/tanf(frad*0.5f);
             float p[16]={0}; p[0]=f/aspect; p[5]=f; p[10]=-1.001f; p[11]=-1.001f; p[15]=0.0f;
@@ -150,6 +156,12 @@ static void calibrate_vp(float* out_vp){
             for(int cc=0; cc<2; cc++){
                 float cent=0; int on=score_proj(cs[cc],g_ents,g_ne,&cent);
                 float comp=(float)on*100.0f + (cent>0?cent:0.0f);
+                if(nidx>=0){ // camera bonus: nearest entity must land near screen centre
+                    float hx,hy; if(proj_p(cs[cc],g_ents[nidx].x,g_ents[nidx].y,g_ents[nidx].z,hx,hy)){
+                        float dxc=hx-g_sw*0.5f, dyc=hy-g_sh*0.5f; float rad=sqrtf(dxc*dxc+dyc*dyc);
+                        if(rad<(float)g_sw*0.22f) comp+=60.0f;
+                    }
+                }
                 if(comp>bestScore || (bestOn==0 && comp>0)){ bestOn=on; bestScore=comp; did=true; memcpy(out_vp,cs[cc],64); g_bestfov=fov; }
             }
         }
