@@ -1,4 +1,5 @@
 # build outputs
+build/
 *.exe
 *.dll
 *.obj
