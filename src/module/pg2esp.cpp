@@ -99,7 +99,7 @@ static DWORD WINAPI EspThread(LPVOID){
     sprintf_s(b,sizeof(b),"metaLookup count=%d\n",mCount); stg(b);
     if(mCount>32768) mCount=32768;
 
-    struct E { int id; float x,y,z,w; };
+    struct E { int id; float x,y,z,w; int seen; };
     E ents[256]; int ne=0;
     for(int i=0;i<mCount && ne<256;i++){
         int hash=0; intptr_t key=0; uintptr_t meta=0;
@@ -132,8 +132,19 @@ static DWORD WINAPI EspThread(LPVOID){
                 }
             }
         }
-        if(bestScore>=102){ // require real x&z (not just y)
-            ents[ne].id=(int)key; ents[ne].x=best[0]; ents[ne].y=best[1]; ents[ne].z=best[2];
+        if(bestScore>=102){
+            // reject placeholder repeats: exact-ish (N,5,N) fixed values duplicated by many
+            bool plat=false;
+            if(fabsf(best[1]-5.0f)<0.01f && fabsf(best[0]-best[2])<0.01f) plat=true;
+            if(plat) continue;
+            // dedupe: skip if another entry is within 0.5m (same avatar, 2 ids)
+            bool dup=false;
+            for(int k=0;k<ne;k++){
+                float dx=ents[k].x-best[0],dy=ents[k].y-best[1],dz=ents[k].z-best[2];
+                if(dx*dx+dy*dy+dz*dz<0.25f){ dup=true; break; }
+            }
+            if(dup) continue;
+            ents[ne].id=(int)key; ents[ne].x=best[0]; ents[ne].y=best[1]; ents[ne].z=best[2]; ents[ne].seen=0;
             if(hc){ float dx=best[0]-cam[0],dy=best[1]-cam[1],dz=best[2]-cam[2]; ents[ne].w=sqrtf(dx*dx+dy*dy+dz*dz); } else ents[ne].w=-1;
             ne++;
         }
