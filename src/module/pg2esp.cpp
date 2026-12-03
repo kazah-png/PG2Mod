@@ -28,8 +28,8 @@ static bool like_list(uintptr_t obj){
 static bool live(float f){ return f==f && f>-2e5f && f<2e5f; }
 static bool finitea(float f){ return f==f && f>-1e9f&&f<1e9f; }
 
-#define MAXPROJ 40
-static float g_proj[MAXPROJ][16];
+#define MAXPROJ 200
+static float g_proj[MAXPROJ][16];   // proj and VP candidates mixed
 static int g_nproj=0;
 static float g_view[16];
 static bool g_hasview=false;
@@ -53,14 +53,16 @@ static void scan_matrices(){
                 for(size_t i=0;i+64<sz;i+=16){
                     const float* m=(const float*)(pb+i);
                     float c0=m[0]*m[0]+m[4]*m[4]+m[8]*m[8];
-                    bool finite_proj = (m[11]==m[11] && m[10]==m[10] && m[5]==m[5] && m[0]==m[0]);
-                    float abs11=fabsf(m[11]);
-                    if(finite_proj && m[15]==0.0f && m[12]==0.0f && m[13]==0.0f && m[14]==0.0f
-                       && m[3]==0.0f && m[7]==0.0f && m[11] < -0.2f && abs11<8.0f
-                       && m[10]<0.0f && m[10]>-2.0e6f
-                       && (m[5]>0.2f&&m[5]<4.0e6f) && (m[0]>0.2f&&m[0]<4.0e6f)){
+                    bool fin=(m[11]==m[11]&&m[10]==m[10]&&m[5]==m[5]&&m[0]==m[0]&&m[12]==m[12]&&m[13]==m[13]&&m[14]==m[14]);
+                    // candidate: perspective row (m11<0 finite) + m15==0. Capture both
+                    // pure projections (translation 0) and full view-projection (translation set).
+                    if(fin && m[15]==0.0f && m[11] < -0.05f && fabsf(m[11])<8.0f
+                       && m[3]==0.0f && m[7]==0.0f
+                       && fabsf(m[12])<3e5f && fabsf(m[13])<3e5f && fabsf(m[14])<3e5f
+                       && fabsf(m[10])<2.0e6f
+                       && (m[5]>0.2f&&m[5]<4.0e6f) && (m[0]>0.01f&&m[0]<4.0e6f)){
                         if(g_nproj<MAXPROJ){ memcpy(g_proj[g_nproj++],m,64); }
-                        if(g_nproj>=12) { base=ok+mbi.RegionSize; visited=999999999; break; }
+                        if(g_nproj>=200) { base=ok+mbi.RegionSize; visited=999999999; break; }
                     }
                 }
             }
@@ -238,7 +240,11 @@ static DWORD WINAPI EspThread(LPVOID){
     // the most entities truly inside the window, tie-broken by smallest center distance
     int bestP=-1; float bestScoreV=1e18f; float bestVp[16]; int bestOn=0;
     for(int pi=0; pi<g_nproj; pi++){
-        float vp[16]; mul4(g_proj[pi], g_view, vp);
+        float vp[16];
+        const float*p=g_proj[pi];
+        // if it already carries translation it's a full VP; else compose with view
+        bool full=(fabsf(p[12])>0.01f || fabsf(p[13])>0.01f || fabsf(p[14])>0.01f);
+        if(full) memcpy(vp,p,64); else mul4(p, g_view, vp);
         float cent=0; int on=score_proj(vp,sw,sh,ents,ne,&cent);
         if(on>bestOn || (on==bestOn && cent<bestScoreV)){
             bestP=pi; bestOn=on; bestScoreV=cent; memcpy(bestVp,vp,64);
