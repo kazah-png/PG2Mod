@@ -13,6 +13,29 @@ bridge into the game from the **inside** (in-process injection) and the **outsid
 
 ---
 
+## ARCHIVED — scope experiment closed (2026-12-03)
+
+This repository is **closed** and no longer under active development. The last
+files were pushed on **2026-12-03 20:07 +0100** (commit `b851ee8`).
+
+This project was a **scoped experiment** to validate whether a read-only ESP
+overlay could be assembled from an in-process IL2CPP/Fusion memory bridge for the
+PC build of Pixel Gun 2. It is shared as a documented feasibility study, **not** as
+a polished or supported product.
+
+**Last working build:** [`pg2esp_ovl29.dll`] proved the full pipeline — live enemy
+boxes over a windowed game, real-camera view-projection, windowed client alignment,
+and an SEH-guarded loop that survives page faults without crashing the game. The
+final commit (`pg2esp_ovl30`) adds exact `NetworkTransform._renderPosition` reads but
+was **not** validated before close.
+
+> The 2026-12-03 session achieved the milestone of boxes rendering and tracking on
+> enemy avatars, but exact pixel alignment on players was still being dialed in when
+the experiment was closed. See [`docs/reverse-engineering-log.md`](docs/reverse-engineering-log.md)
+for the full trajectory, including the walls that were hit and how each was breached.
+
+---
+
 ## What works today
 
 - **Working ESP overlay** — a layered, per-pixel-alpha, always-on-top window

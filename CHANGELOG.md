@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [ARCHIVED] — 2026-12-03
+
+Project closed as a **scope experiment**. Last files pushed 2026-12-03 20:07 +0100
+(`b851ee8`). Last working build: `pg2esp_ovl29.dll`. Final commit `pg2esp_ovl30`
+(unvalidated) reads exact `NetworkTransform._renderPosition`. See README ARCHIVED banner.
+
 ## [Unreleased]
 
 ### Added
